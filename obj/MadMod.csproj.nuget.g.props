@@ -1,0 +1,24 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<Project ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
+    <RestoreSuccess Condition=" '$(RestoreSuccess)' == '' ">True</RestoreSuccess>
+    <RestoreTool Condition=" '$(RestoreTool)' == '' ">NuGet</RestoreTool>
+    <ProjectAssetsFile Condition=" '$(ProjectAssetsFile)' == '' ">$(MSBuildThisFileDirectory)project.assets.json</ProjectAssetsFile>
+    <NuGetPackageRoot Condition=" '$(NuGetPackageRoot)' == '' ">/home/joeb/.nuget/packages/</NuGetPackageRoot>
+    <NuGetPackageFolders Condition=" '$(NuGetPackageFolders)' == '' ">/home/joeb/.nuget/packages/</NuGetPackageFolders>
+    <NuGetProjectStyle Condition=" '$(NuGetProjectStyle)' == '' ">PackageReference</NuGetProjectStyle>
+    <NuGetToolVersion Condition=" '$(NuGetToolVersion)' == '' ">7.0.0</NuGetToolVersion>
+  </PropertyGroup>
+  <ItemGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
+    <SourceRoot Include="/home/joeb/.nuget/packages/" />
+  </ItemGroup>
+  <ImportGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
+    <Import Project="$(NuGetPackageRoot)mal.mdk2.modpackager/2.3.2/build/Mal.Mdk2.ModPackager.props" Condition="Exists('$(NuGetPackageRoot)mal.mdk2.modpackager/2.3.2/build/Mal.Mdk2.ModPackager.props')" />
+    <Import Project="$(NuGetPackageRoot)mal.mdk2.modanalyzers/2.1.17/build/Mal.MDK2.ModAnalyzers.props" Condition="Exists('$(NuGetPackageRoot)mal.mdk2.modanalyzers/2.1.17/build/Mal.MDK2.ModAnalyzers.props')" />
+  </ImportGroup>
+  <PropertyGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
+    <PkgMal_Mdk2_References Condition=" '$(PkgMal_Mdk2_References)' == '' ">/home/joeb/.nuget/packages/mal.mdk2.references/2.2.9</PkgMal_Mdk2_References>
+    <PkgMal_Mdk2_ModPackager Condition=" '$(PkgMal_Mdk2_ModPackager)' == '' ">/home/joeb/.nuget/packages/mal.mdk2.modpackager/2.3.2</PkgMal_Mdk2_ModPackager>
+    <PkgMal_Mdk2_ModAnalyzers Condition=" '$(PkgMal_Mdk2_ModAnalyzers)' == '' ">/home/joeb/.nuget/packages/mal.mdk2.modanalyzers/2.1.17</PkgMal_Mdk2_ModAnalyzers>
+  </PropertyGroup>
+</Project>
