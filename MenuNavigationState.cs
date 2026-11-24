@@ -93,6 +93,11 @@ public class MenuNavigationState
                     chosen.OnSelect?.Invoke();
                 }
                 break;
+
+            case MenuCommand.Reset:
+                MenuPath.Clear();
+                SelectedIndex = 0;
+                break;
         }
     }
 }

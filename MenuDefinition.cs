@@ -38,61 +38,22 @@ namespace MadMod
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
             if (gts == null) return new MenuItem("MAIN MENU", rootItems);
 
-            // --- Sub-Menu 1: Doors ---
-            var doorSubItems = new List<MenuItem>();
-            var doors = new List<IMyDoor>();
+            rootItems.Add(new MenuItem("Config", DoNothing));
 
-            gts.GetBlocksOfType(doors, d => d.CubeGrid.IsSameConstructAs(grid) && d.CustomName.Contains("[Menu]"));
-            doors.Sort((a, b) => a.EntityId.CompareTo(b.EntityId));
-
-            foreach (var door in doors)
+            var gpsSubMenu = new List<MenuItem>()
             {
-                IMyDoor targetDoor = door;
-                string cleanName = targetDoor.CustomName.Replace("[Menu]", "").Trim();
-                doorSubItems.Add(new MenuItem(cleanName, () =>
-                {
-                    if (targetDoor != null && !targetDoor.Closed)
-                    {
-
-                        if (targetDoor.Status == Sandbox.ModAPI.Ingame.DoorStatus.Open || targetDoor.Status == Sandbox.ModAPI.Ingame.DoorStatus.Opening)
-                        {
-                            targetDoor.CloseDoor();
-                        }
-
-                    }
-                }));
-            }
-            if (doorSubItems.Count > 0)
-            {
-                rootItems.Add(new MenuItem("DOORS >", doorSubItems));
-            }
-
-            // --- Sub-Menu 2: Lighting ---
-            var lightSubItems = new List<MenuItem>
-    {
-        new MenuItem("ALL LIGHTS ON", () => SetAllLights(gts, grid, true)),
-        new MenuItem("ALL LIGHTS OFF", () => SetAllLights(gts, grid, false))
-    };
-            rootItems.Add(new MenuItem("LIGHTING >", lightSubItems));
-
-            // --- Top-Level Direct Action ---
-            rootItems.Add(new MenuItem("TRIGGER ALARM", () =>
-            {
-                var timer = gts.GetBlockWithName("Alarm Timer") as IMyTimerBlock;
-                timer?.Trigger();
-            }));
-
-            var a2SubItems = new List<MenuItem>
-            {
-                new MenuItem("SUB-ITEM A", DoNothing),
-                new MenuItem("SUB-ITEM B", DoNothing)
+                new MenuItem("Show Locations", DoNothing)
             };
-            var a1SubItems = new List<MenuItem>
+            rootItems.Add(new MenuItem("GPS", gpsSubMenu));
+
+            rootItems.Add(new MenuItem("Nav", DoNothing));
+
+            var fleetSubMenu = new List<MenuItem>()
             {
-                new MenuItem("SUB-ITEM 1", a2SubItems),
-                new MenuItem("SUB-ITEM 2", DoNothing)
+                new MenuItem("Show Fleet Status", DoNothing),
+                new MenuItem("Fleet Commands", DoNothing)
             };
-            rootItems.Add(new MenuItem("ACTION 1 >", a1SubItems));
+            rootItems.Add(new MenuItem("Fleet", fleetSubMenu));
 
             return new MenuItem("MAIN MENU", rootItems);
         }

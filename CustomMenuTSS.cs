@@ -23,6 +23,7 @@ public class CustomMenuTSS : MyTSSCommon
 
     private bool _isDirty = true;
     private int _ticksSinceLastRefresh = 0;
+    private int _scrollOffset = 0;
     private readonly MenuNavigationState _navState = new MenuNavigationState();
 
     public CustomMenuTSS(IMyTextSurface surface, IMyCubeBlock block, Vector2 size)
@@ -104,15 +105,65 @@ public class CustomMenuTSS : MyTSSCommon
 
         using (var frame = m_surface.DrawFrame())
         {
-            // Optional: Draw currentTitle at the top as a header
-            Vector2 startPos = _viewport.Position + new Vector2(20, 20);
-            float rowHeight = 40f;
-            float rowWidth = _viewport.Width - 40f;
+            float padding = 16f;
+            float headerHeight = 36f;
+            float rowHeight = 36f;
 
-            for (int i = 0; i < currentItems.Count; i++)
+            // 1. Draw the Header Bar (shows "MAIN MENU" or "DOORS >")
+            frame.Add(new MySprite()
             {
+                Type = SpriteType.TEXT,
+                Data = currentTitle,
+                Position = _viewport.Position + new Vector2(padding, padding * 0.5f),
+                RotationOrScale = 0.9f,
+                Color = new Color(0, 180, 255),
+                Alignment = TextAlignment.LEFT,
+                FontId = "White"
+            });
+
+            // Header divider line
+            frame.Add(new MySprite()
+            {
+                Type = SpriteType.TEXTURE,
+                Data = "SquareSimple",
+                Position = _viewport.Position + new Vector2(padding, padding * 0.5f + headerHeight - 4f),
+                Size = new Vector2(_viewport.Width - (padding * 2f), 2f),
+                Color = new Color(0, 180, 255, 120),
+                Alignment = TextAlignment.LEFT
+            });
+
+            if (currentItems.Count == 0) return;
+
+            // 2. Calculate how many rows fit below the header
+            float listTopY = _viewport.Position.Y + padding * 0.5f + headerHeight + 4f;
+            float availableHeight = (_viewport.Position.Y + _viewport.Height - padding) - listTopY;
+            int maxVisibleRows = Math.Max(1, (int)(availableHeight / rowHeight));
+
+            // 3. Adjust _scrollOffset so SelectedIndex always stays inside the visible window
+            if (_navState.SelectedIndex < _scrollOffset)
+            {
+                _scrollOffset = _navState.SelectedIndex;
+            }
+            else if (_navState.SelectedIndex >= _scrollOffset + maxVisibleRows)
+            {
+                _scrollOffset = _navState.SelectedIndex - maxVisibleRows + 1;
+            }
+
+            // Clamp _scrollOffset in case items were removed on grid refresh
+            int maxOffset = Math.Max(0, currentItems.Count - maxVisibleRows);
+            _scrollOffset = MathHelper.Clamp(_scrollOffset, 0, maxOffset);
+
+            bool needsScrollbar = currentItems.Count > maxVisibleRows;
+            float scrollbarWidth = needsScrollbar ? 8f : 0f;
+            float rowWidth = _viewport.Width - (padding * 2f) - (needsScrollbar ? scrollbarWidth + 6f : 0f);
+
+            // 4. Draw only the visible slice of items
+            int endIndex = Math.Min(currentItems.Count, _scrollOffset + maxVisibleRows);
+            for (int i = _scrollOffset; i < endIndex; i++)
+            {
+                int visibleSlot = i - _scrollOffset;
                 bool isSelected = (i == _navState.SelectedIndex);
-                Vector2 rowPos = startPos + new Vector2(0, i * rowHeight);
+                Vector2 rowPos = new Vector2(_viewport.Position.X + padding, listTopY + (visibleSlot * rowHeight));
 
                 if (isSelected)
                 {
@@ -132,10 +183,44 @@ public class CustomMenuTSS : MyTSSCommon
                     Type = SpriteType.TEXT,
                     Data = currentItems[i].Label,
                     Position = rowPos + new Vector2(10, 4),
-                    RotationOrScale = 1.0f,
+                    RotationOrScale = 0.9f,
                     Color = isSelected ? Color.White : Color.Gray,
                     Alignment = TextAlignment.LEFT,
                     FontId = "White"
+                });
+            }
+
+            // 5. Draw a proportional scrollbar on the right if the list overflows
+            if (needsScrollbar)
+            {
+                float trackHeight = maxVisibleRows * rowHeight;
+                float trackX = _viewport.Position.X + _viewport.Width - padding - scrollbarWidth;
+
+                // Background track
+                frame.Add(new MySprite()
+                {
+                    Type = SpriteType.TEXTURE,
+                    Data = "SquareSimple",
+                    Position = new Vector2(trackX, listTopY + trackHeight / 2f),
+                    Size = new Vector2(scrollbarWidth, trackHeight),
+                    Color = new Color(255, 255, 255, 30),
+                    Alignment = TextAlignment.LEFT
+                });
+
+                // Active thumb
+                float thumbRatio = (float)maxVisibleRows / currentItems.Count;
+                float thumbHeight = Math.Max(16f, trackHeight * thumbRatio);
+                float scrollProgress = (float)_scrollOffset / maxOffset;
+                float thumbTopY = listTopY + scrollProgress * (trackHeight - thumbHeight);
+
+                frame.Add(new MySprite()
+                {
+                    Type = SpriteType.TEXTURE,
+                    Data = "SquareSimple",
+                    Position = new Vector2(trackX, thumbTopY + thumbHeight / 2f),
+                    Size = new Vector2(scrollbarWidth, thumbHeight),
+                    Color = new Color(0, 180, 255, 200),
+                    Alignment = TextAlignment.LEFT
                 });
             }
         }
