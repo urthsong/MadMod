@@ -2,7 +2,7 @@ using System;
 
 namespace MadMod
 {
-    public enum MenuCommand { Up, Down, Select }
+    public enum MenuCommand { Up, Down, Select, Reset }
 
     public static class MenuCommandBus
     {

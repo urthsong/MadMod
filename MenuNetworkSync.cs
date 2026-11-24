@@ -66,7 +66,7 @@ namespace MadMod
 
             ServerMenuExecutor.ProcessCommandOnServer(block, command);
 
-            // 4. Broadcast Up/Down (or Select feedback) to all clients so everyone's LCD stays in sync
+            // 4. Broadcast Up/Down, Reset (or Select feedback) to all clients so everyone's LCD stays in sync
             byte[] relayData = new byte[9];
             BitConverter.GetBytes(blockEntityId).CopyTo(relayData, 0);
             relayData[8] = (byte)command;

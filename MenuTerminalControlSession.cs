@@ -86,6 +86,7 @@ namespace MadMod
             CreateMenuAction<T>("MadMod_MenuUp", "Menu: Up", MenuCommand.Up, @"Textures\GUI\Icons\Actions\Increase.dds");
             CreateMenuAction<T>("MadMod_MenuDown", "Menu: Down", MenuCommand.Down, @"Textures\GUI\Icons\Actions\Decrease.dds");
             CreateMenuAction<T>("MadMod_MenuSelect", "Menu: Select", MenuCommand.Select, @"Textures\GUI\Icons\Actions\Toggle.dds");
+            CreateMenuAction<T>("MadMod_MenuReset", "Menu: Reset", MenuCommand.Reset, @"Textures\GUI\Icons\Actions\Reset.dds");
         }
 
     }
