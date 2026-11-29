@@ -48,12 +48,12 @@ namespace MadMod
 
             rootItems.Add(new MenuItem("Nav", DoNothing));
 
-            var fleetSubMenu = new List<MenuItem>()
+            var droneSubMenu = new List<MenuItem>()
             {
-                new MenuItem("Show Fleet Status", DoNothing),
-                new MenuItem("Fleet Commands", DoNothing)
+                new MenuItem("Drone Network", DoNothing),
+                new MenuItem("Test Command", () => SetAllLights(gts, grid, true))
             };
-            rootItems.Add(new MenuItem("Fleet", fleetSubMenu));
+            rootItems.Add(new MenuItem("Drones", droneSubMenu));
 
             return new MenuItem("MAIN MENU", rootItems);
         }
