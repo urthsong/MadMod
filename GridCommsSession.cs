@@ -18,6 +18,7 @@ namespace MadMod
         public long SenderBlockId;
         public long SenderOwnerId;
         public IMyCubeGrid SourceGrid;
+        public IMyCubeGrid TargetGrid;
         public string Channel;
         public object Payload;
         public int DeliveryTick;
@@ -32,12 +33,6 @@ namespace MadMod
         private readonly HashSet<IMyLaserAntenna> _laserAntennas = new HashSet<IMyLaserAntenna>();
         private readonly Dictionary<long, int> _lastSendTickBySender = new Dictionary<long, int>();
         private readonly List<NetworkPacket> _pendingPackets = new List<NetworkPacket>();
-
-        // Throttling & Latency Config
-        private const int MinTicksBetweenSends = 15; // Max 4 messages/sec per block
-        private const int MaxQueueSize = 500;        // Hard cap to prevent memory/CPU spikes
-        private const double SpeedOfLightMetersPerTick = 5000000.0; // ~300,000 km/s at 60 TPS
-
         public event Action<IMyCubeGrid, NetworkPacket> OnPacketDelivered;
 
         public override void LoadData()
@@ -114,36 +109,51 @@ namespace MadMod
             }
         }
 
-        /// <summary>
-        /// Enqueues a message from a block if it passes rate-limiting checks. Server-only.
-        /// </summary>
         public bool TrySendMessage(IMyTerminalBlock sender, string channel, object payload, bool simulateLatency = true)
         {
             if (!MyAPIGateway.Session.IsServer || sender == null || sender.Closed)
                 return false;
 
-            if (_pendingPackets.Count >= MaxQueueSize)
+            var settings = GridCommsNetworkManager.Settings;
+            if (_pendingPackets.Count >= settings.MaxQueueSize)
                 return false;
 
             int currentTick = MyAPIGateway.Session.GameplayFrameCounter;
             int lastTick;
             if (_lastSendTickBySender.TryGetValue(sender.EntityId, out lastTick) &&
-                (currentTick - lastTick) < MinTicksBetweenSends)
+                (currentTick - lastTick) < settings.MinTicksBetweenSends)
             {
                 return false; // Throttled
             }
 
             _lastSendTickBySender[sender.EntityId] = currentTick;
 
-            _pendingPackets.Add(new NetworkPacket
+            // Resolve reachable grids along with the cumulative signal travel distance (in meters)
+            Dictionary<IMyCubeGrid, double> gridDistances = ResolveReachableGridsWithDistance(sender.CubeGrid, sender.OwnerId);
+
+            double speedPerTick = Math.Max(1.0, settings.SpeedOfLightMetersPerTick);
+
+            foreach (var kvp in gridDistances)
             {
-                SenderBlockId = sender.EntityId,
-                SenderOwnerId = sender.OwnerId,
-                SourceGrid = sender.CubeGrid,
-                Channel = channel,
-                Payload = payload,
-                DeliveryTick = simulateLatency ? currentTick + 1 : currentTick
-            });
+                if (_pendingPackets.Count >= settings.MaxQueueSize)
+                    break;
+
+                IMyCubeGrid targetGrid = kvp.Key;
+                double distanceMeters = kvp.Value;
+
+                int tickDelay = simulateLatency ? (int)Math.Ceiling(distanceMeters / speedPerTick) : 0;
+
+                _pendingPackets.Add(new NetworkPacket
+                {
+                    SenderBlockId = sender.EntityId,
+                    SenderOwnerId = sender.OwnerId,
+                    SourceGrid = sender.CubeGrid,
+                    TargetGrid = targetGrid,
+                    Channel = channel,
+                    Payload = payload,
+                    DeliveryTick = currentTick + tickDelay
+                });
+            }
 
             return true;
         }
@@ -163,39 +173,36 @@ namespace MadMod
 
                 _pendingPackets.RemoveAt(i);
 
-                if (packet.SourceGrid == null || packet.SourceGrid.MarkedForClose)
+                if (packet.TargetGrid == null || packet.TargetGrid.MarkedForClose)
                     continue;
 
-                var reachableGrids = ResolveReachableGrids(packet.SourceGrid, packet.SenderOwnerId);
-                foreach (var grid in reachableGrids)
-                {
-                    OnPacketDelivered?.Invoke(grid, packet);
-                }
+                OnPacketDelivered?.Invoke(packet.TargetGrid, packet);
             }
         }
 
-        private HashSet<IMyCubeGrid> ResolveReachableGrids(IMyCubeGrid sourceGrid, long ownerId)
+        private Dictionary<IMyCubeGrid, double> ResolveReachableGridsWithDistance(IMyCubeGrid sourceGrid, long ownerId)
         {
             var validRadios = new List<IMyRadioAntenna>();
             var validLasers = new List<IMyLaserAntenna>();
-            var reachableGrids = new HashSet<IMyCubeGrid>();
+            var gridDistances = new Dictionary<IMyCubeGrid, double>();
 
-            // Include source grid and all logically connected subgrids
-            MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Logical, reachableGrids);
+            var unvisitedAntennas = new HashSet<IMyTerminalBlock>();
+            var antennaDistances = new Dictionary<IMyTerminalBlock, double>();
 
-            var queue = new Queue<IMyTerminalBlock>();
-            var visited = new HashSet<IMyTerminalBlock>();
+            // Seed source grid and all logically connected subgrids at 0 meters
+            var initialGroup = new HashSet<IMyCubeGrid>();
+            MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Logical, initialGroup);
+            foreach (var g in initialGroup)
+                gridDistances[g] = 0.0;
 
             foreach (var r in _radioAntennas)
             {
                 if (IsValidAntenna(r, ownerId) && r.IsBroadcasting)
                 {
                     validRadios.Add(r);
-                    if (reachableGrids.Contains(r.CubeGrid))
-                    {
-                        queue.Enqueue(r);
-                        visited.Add(r);
-                    }
+                    unvisitedAntennas.Add(r);
+                    if (gridDistances.ContainsKey(r.CubeGrid))
+                        antennaDistances[r] = 0.0;
                 }
             }
 
@@ -204,40 +211,57 @@ namespace MadMod
                 if (IsValidAntenna(l, ownerId) && l.Status == MyLaserAntennaStatus.Connected)
                 {
                     validLasers.Add(l);
-                    if (reachableGrids.Contains(l.CubeGrid))
-                    {
-                        queue.Enqueue(l);
-                        visited.Add(l);
-                    }
+                    unvisitedAntennas.Add(l);
+                    if (gridDistances.ContainsKey(l.CubeGrid))
+                        antennaDistances[l] = 0.0;
                 }
             }
 
-            while (queue.Count > 0)
+            // Dijkstra shortest-path traversal across antenna relay hops
+            while (unvisitedAntennas.Count > 0)
             {
-                var current = queue.Dequeue();
+                IMyTerminalBlock current = null;
+                double currentDist = double.MaxValue;
+
+                foreach (var candidate in unvisitedAntennas)
+                {
+                    double d;
+                    if (antennaDistances.TryGetValue(candidate, out d) && d < currentDist)
+                    {
+                        currentDist = d;
+                        current = candidate;
+                    }
+                }
+
+                if (current == null)
+                    break; // Remaining antennas are out of range
+
+                unvisitedAntennas.Remove(current);
+                Vector3D currentPos = current.GetPosition();
 
                 // 1. Radio Broadcast Hop
                 var radio = current as IMyRadioAntenna;
                 if (radio != null)
                 {
-                    Vector3D pos = radio.GetPosition();
                     double rangeSq = (double)radio.Radius * radio.Radius;
 
                     foreach (var targetRadio in validRadios)
                     {
-                        if (!visited.Contains(targetRadio) &&
-                            Vector3D.DistanceSquared(pos, targetRadio.GetPosition()) <= rangeSq)
+                        if (!unvisitedAntennas.Contains(targetRadio)) continue;
+                        double distSq = Vector3D.DistanceSquared(currentPos, targetRadio.GetPosition());
+                        if (distSq <= rangeSq)
                         {
-                            EnqueueGridAndAntennas(targetRadio.CubeGrid, reachableGrids, validRadios, validLasers, visited, queue);
+                            RelaxGridGroup(targetRadio.CubeGrid, currentDist + Math.Sqrt(distSq), gridDistances, validRadios, validLasers, antennaDistances);
                         }
                     }
 
                     foreach (var targetLaser in validLasers)
                     {
-                        if (!visited.Contains(targetLaser) &&
-                            Vector3D.DistanceSquared(pos, targetLaser.GetPosition()) <= rangeSq)
+                        if (!unvisitedAntennas.Contains(targetLaser)) continue;
+                        double distSq = Vector3D.DistanceSquared(currentPos, targetLaser.GetPosition());
+                        if (distSq <= rangeSq)
                         {
-                            EnqueueGridAndAntennas(targetLaser.CubeGrid, reachableGrids, validRadios, validLasers, visited, queue);
+                            RelaxGridGroup(targetLaser.CubeGrid, currentDist + Math.Sqrt(distSq), gridDistances, validRadios, validLasers, antennaDistances);
                         }
                     }
                 }
@@ -249,53 +273,68 @@ namespace MadMod
                     Vector3D targetCoords = laser.TargetCoords;
                     foreach (var partner in validLasers)
                     {
-                        if (partner == laser || visited.Contains(partner))
-                            continue;
+                        if (partner == laser || !unvisitedAntennas.Contains(partner)) continue;
 
-                        // Verify partner sits at TargetCoords and points back
                         if (Vector3D.DistanceSquared(partner.GetPosition(), targetCoords) <= 25.0 &&
-                            Vector3D.DistanceSquared(partner.TargetCoords, laser.GetPosition()) <= 25.0)
+                            Vector3D.DistanceSquared(partner.TargetCoords, currentPos) <= 25.0)
                         {
-                            EnqueueGridAndAntennas(partner.CubeGrid, reachableGrids, validRadios, validLasers, visited, queue);
+                            double hopDist = Vector3D.Distance(currentPos, partner.GetPosition());
+                            RelaxGridGroup(partner.CubeGrid, currentDist + hopDist, gridDistances, validRadios, validLasers, antennaDistances);
                         }
                     }
                 }
             }
 
-            return reachableGrids;
+            return gridDistances;
         }
 
-        private void EnqueueGridAndAntennas(
+        private void RelaxGridGroup(
             IMyCubeGrid hitGrid,
-            HashSet<IMyCubeGrid> reachableGrids,
+            double newDist,
+            Dictionary<IMyCubeGrid, double> gridDistances,
             List<IMyRadioAntenna> validRadios,
             List<IMyLaserAntenna> validLasers,
-            HashSet<IMyTerminalBlock> visited,
-            Queue<IMyTerminalBlock> queue)
+            Dictionary<IMyTerminalBlock, double> antennaDistances)
         {
-            // Expand hitGrid to include all of its connected subgrids (rotors, pistons, connectors)
             var subgrids = new List<IMyCubeGrid>();
             MyAPIGateway.GridGroups.GetGroup(hitGrid, GridLinkTypeEnum.Logical, subgrids);
+
+            bool improved = false;
             foreach (var sg in subgrids)
-                reachableGrids.Add(sg);
-            // Any working antenna on that logical grid group can now re-broadcast
-            foreach (var r in validRadios)
             {
-                if (!visited.Contains(r) && reachableGrids.Contains(r.CubeGrid))
+                double existing;
+                if (!gridDistances.TryGetValue(sg, out existing) || newDist < existing)
                 {
-                    visited.Add(r);
-                    queue.Enqueue(r);
+                    gridDistances[sg] = newDist;
+                    improved = true;
                 }
             }
+
+            if (!improved)
+                return;
+
+            // Update all antennas attached to this logical grid group with the shorter arrival distance
+            foreach (var r in validRadios)
+            {
+                if (subgrids.Contains(r.CubeGrid))
+                {
+                    double existing;
+                    if (!antennaDistances.TryGetValue(r, out existing) || newDist < existing)
+                        antennaDistances[r] = newDist;
+                }
+            }
+
             foreach (var l in validLasers)
             {
-                if (!visited.Contains(l) && reachableGrids.Contains(l.CubeGrid))
+                if (subgrids.Contains(l.CubeGrid))
                 {
-                    visited.Add(l);
-                    queue.Enqueue(l);
+                    double existing;
+                    if (!antennaDistances.TryGetValue(l, out existing) || newDist < existing)
+                        antennaDistances[l] = newDist;
                 }
             }
         }
+
         private bool IsValidAntenna(IMyTerminalBlock block, long senderOwnerId)
         {
             if (block == null || block.MarkedForClose || !block.IsWorking)

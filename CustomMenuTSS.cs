@@ -14,13 +14,12 @@ using VRageMath;
 public class CustomMenuTSS : MyTSSCommon
 {
     public override ScriptUpdate NeedsUpdate => ScriptUpdate.Update10;
-
+    private readonly Queue<string> _messageLog = new Queue<string>();
+    private const int MaxLines = 12;
     private readonly IMyTerminalBlock _block;
     private readonly IMyCubeGrid _grid;
     private RectangleF _viewport;
-
     private MenuItem _rootMenu;
-
     private bool _isDirty = true;
     private int _ticksSinceLastRefresh = 0;
     private int _scrollOffset = 0;
@@ -41,6 +40,9 @@ public class CustomMenuTSS : MyTSSCommon
 
         MenuCommandBus.OnCommandReceived += HandleMenuCommand;
 
+        // Subscribe to incoming network packets
+        GridCommsNetworkManager.OnClientPacketDelivered += OnPacketReceived;
+
         if (_grid != null)
         {
             _grid.OnBlockAdded += OnGridChanged;
@@ -50,6 +52,27 @@ public class CustomMenuTSS : MyTSSCommon
         // Populates the root menu tree
         _rootMenu = MenuDefinition.BuildMenuTreeForGrid(_grid);
     }
+
+    private void OnPacketReceived(CommsNetPacket packet)
+   {
+        // Ensure this TSS belongs to a block on the grid that received the transmission
+        if (m_block == null || m_block.Closed || m_block.CubeGrid.EntityId != packet.TargetGridId)
+            return;
+
+        // TODO
+        // Optional: Filter by channel (e.g., stored in block CustomData or terminal property)
+        // if (packet.Channel != _subscribedChannel) return;
+
+        string formattedLine = $"[{packet.Channel}] {packet.StringPayload}";
+            
+        if (_messageLog.Count >= MaxLines)
+            _messageLog.Dequeue();
+
+        _messageLog.Enqueue(formattedLine);
+        //TODO the new lines need to be added as menu items to the network section for drones
+        _isDirty = true;
+    }
+    
 
     private void OnGridChanged(IMySlimBlock slimBlock)
     {
@@ -64,6 +87,7 @@ public class CustomMenuTSS : MyTSSCommon
     public override void Dispose()
     {
         MenuCommandBus.OnCommandReceived -= HandleMenuCommand;
+        GridCommsNetworkManager.OnClientPacketDelivered -= OnPacketReceived;
         if (_grid != null)
         {
             _grid.OnBlockAdded -= OnGridChanged;

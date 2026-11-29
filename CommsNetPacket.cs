@@ -1,0 +1,581 @@
+using System.Globalization;
+using System;
+using System.Collections.Generic;
+using ProtoBuf;
+using Sandbox.ModAPI;
+using VRage.Game.Components;
+using VRage.Game.ModAPI;
+using VRage.ModAPI;
+
+namespace MadMod
+{
+    public enum PacketDirection : byte
+    {
+        ClientToServerSend = 1,
+        ServerToClientDeliver = 2,
+        ClientRequestConfig = 3,
+        ServerSyncConfig = 4,
+        ClientRequestReload = 5,
+        ServerChatMessage = 6,
+        ClientRequestSetConfig = 7,
+        ClientRequestResetConfig = 8
+    }
+
+    [ProtoContract]
+    public class CommsNetPacket
+    {
+        [ProtoMember(1)]
+        public PacketDirection Direction;
+
+        [ProtoMember(2)]
+        public long SenderBlockId;
+
+        [ProtoMember(3)]
+        public long TargetGridId;
+
+        [ProtoMember(4)]
+        public string Channel;
+
+        // Use string or byte[] for arbitrary payloads; ProtoBuf does not support 'object'
+        [ProtoMember(5)]
+        public string StringPayload;
+
+        [ProtoMember(6)]
+        public byte[] BinaryPayload;
+
+        [ProtoMember(7)]
+        public MadModSettings ConfigPayload;
+    }
+
+    [MySessionComponentDescriptor(MyUpdateOrder.AfterSimulation)]
+    public class GridCommsNetworkManager : MySessionComponentBase
+    {
+        // Pick a unique ushort ID (e.g., derived from your Steam Workshop Mod ID)
+        private const ushort NetworkHandlerId = 49281;
+
+        private const string ConfigFileName = "MadModConfig.xml";
+        public static MadModSettings Settings { get; private set; } = new MadModSettings();
+
+        // Active TSS scripts on the client subscribe to this event
+        public static event Action<CommsNetPacket> OnClientPacketDelivered;
+
+        public override void LoadData()
+        {
+            MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(NetworkHandlerId, OnNetworkMessageReceived);
+            MyAPIGateway.Utilities.MessageEntered += OnChatMessageEntered;
+            if (MyAPIGateway.Session.IsServer)
+            {
+                LoadConfigFromWorldStorage();
+            }
+        }
+
+        public override void BeforeStart()
+        {
+            // Clients ask the server for the World Storage settings as soon as the session starts
+            if (!MyAPIGateway.Session.IsServer)
+            {
+                var req = new CommsNetPacket { Direction = PacketDirection.ClientRequestConfig };
+                MyAPIGateway.Multiplayer.SendMessageToServer(NetworkHandlerId, MyAPIGateway.Utilities.SerializeToBinary(req), reliable: true);
+            }
+            if (MyAPIGateway.Session.IsServer && GridCommsSession.Instance != null)
+            {
+                GridCommsSession.Instance.OnPacketDelivered += (grid, packet) =>
+                {
+                    var netPacket = packet.Payload as CommsNetPacket;
+                    if (netPacket != null)
+                    {
+                        BroadcastDeliveryToGridClients(grid, packet.SenderBlockId, packet.Channel, netPacket.StringPayload, netPacket.BinaryPayload);
+                    }
+                };
+            }
+
+        }
+
+        protected override void UnloadData()
+        {
+            MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(NetworkHandlerId, OnNetworkMessageReceived);
+            MyAPIGateway.Utilities.MessageEntered -= OnChatMessageEntered;
+            OnClientPacketDelivered = null; // Prevent memory leaks across world reloads
+        }
+
+        private void OnChatMessageEntered(string messageText, ref bool sendToOthers)
+        {
+            string trimmed = messageText.Trim();
+            if (trimmed.Equals("/madmod reload", StringComparison.OrdinalIgnoreCase))
+            {
+                sendToOthers = false;
+
+                if (MyAPIGateway.Session.IsServer)
+                {
+                    ReloadAndBroadcastConfig(MyAPIGateway.Multiplayer.MyId);
+                }
+                else
+                {
+                    var req = new CommsNetPacket { Direction = PacketDirection.ClientRequestReload };
+                    MyAPIGateway.Multiplayer.SendMessageToServer(NetworkHandlerId, MyAPIGateway.Utilities.SerializeToBinary(req), reliable: true);
+                }
+            }
+            else if (trimmed.Equals("/madmod show", StringComparison.OrdinalIgnoreCase))
+            {
+                sendToOthers = false;
+                ShowActiveConfigPopup();
+            }
+            // Add inside OnChatMessageEntered:
+            else if (trimmed.StartsWith("/madmod set ", StringComparison.OrdinalIgnoreCase))
+            {
+                sendToOthers = false;
+                string args = trimmed.Substring("/madmod set ".Length).Trim();
+
+                if (MyAPIGateway.Session.IsServer)
+                {
+                    HandleSetConfigRequest(MyAPIGateway.Multiplayer.MyId, args);
+                }
+                else
+                {
+                    var req = new CommsNetPacket
+                    {
+                        Direction = PacketDirection.ClientRequestSetConfig,
+                        StringPayload = args
+                    };
+                    MyAPIGateway.Multiplayer.SendMessageToServer(NetworkHandlerId, MyAPIGateway.Utilities.SerializeToBinary(req), reliable: true);
+                }
+            }
+            else if (trimmed.Equals("/madmod help", StringComparison.OrdinalIgnoreCase) ||
+         trimmed.Equals("/madmod", StringComparison.OrdinalIgnoreCase))
+            {
+                sendToOthers = false;
+                ShowHelpInChat();
+            }
+            else if (trimmed.Equals("/madmod reset", StringComparison.OrdinalIgnoreCase))
+            {
+                sendToOthers = false;
+
+                if (MyAPIGateway.Session.IsServer)
+                {
+                    HandleResetConfigRequest(MyAPIGateway.Multiplayer.MyId);
+                }
+                else
+                {
+                    var req = new CommsNetPacket { Direction = PacketDirection.ClientRequestResetConfig };
+                    MyAPIGateway.Multiplayer.SendMessageToServer(NetworkHandlerId, MyAPIGateway.Utilities.SerializeToBinary(req), reliable: true);
+                }
+            }
+        }
+
+        private void ShowHelpInChat()
+        {
+            MyAPIGateway.Utilities.ShowMessage("MadMod Commands", "");
+            MyAPIGateway.Utilities.ShowMessage("  /madmod show", "View active settings in a popup window.");
+            MyAPIGateway.Utilities.ShowMessage("  /madmod reload", "Reload MadModConfig.xml from World Storage (Admin).");
+            MyAPIGateway.Utilities.ShowMessage("  /madmod set <prop> <val>", "Update a setting, save to XML, and sync (Admin).");
+            MyAPIGateway.Utilities.ShowMessage("Valid Properties", "MinTicksBetweenSends, MaxQueueSize, SpeedOfLight, DeliveryRadius, ThrustMultiplier");
+        }
+
+
+        private void ShowActiveConfigPopup()
+        {
+            // Optional: restrict viewing to Admins or Space Masters
+            if (MyAPIGateway.Session.PromoteLevel < MyPromoteLevel.Admin)
+            {
+                MyAPIGateway.Utilities.ShowMessage("MadMod", "You must be an Admin to view the active config.");
+                return;
+            }
+
+            var s = Settings;
+            string body =
+                $"Min Ticks Between Sends: {s.MinTicksBetweenSends}\n" +
+                $"Max Queue Size: {s.MaxQueueSize}\n" +
+                $"Speed of Light (m/tick): {s.SpeedOfLightMetersPerTick:N1}\n" +
+                $"Client Delivery Radius (m): {s.ClientDeliveryRadiusMeters:N1}\n" +
+                $"Thrust Multiplier: {s.ThrustMultiplier:F2}x\n\n" +
+                $"Edit MadModConfig.xml in World Storage and run '/madmod reload' to apply changes.";
+
+            MyAPIGateway.Utilities.ShowMissionScreen(
+                screenTitle: "MadMod Configuration",
+                currentObjective: "Active World Storage Settings",
+                currentObjectivePrefix: "",
+                screenDescription: body,
+                callback: null,
+                okButtonCaption: "Close"
+            );
+        }
+
+        /// <summary>
+        /// Called on a client (e.g., from a Terminal Control button) to request a transmission.
+        /// </summary>
+        public void RequestSendFromClient(long senderBlockId, string channel, string message, byte[] rawData = null)
+        {
+            var packet = new CommsNetPacket
+            {
+                Direction = PacketDirection.ClientToServerSend,
+                SenderBlockId = senderBlockId,
+                Channel = channel,
+                StringPayload = message,
+                BinaryPayload = rawData
+            };
+
+            byte[] bytes = MyAPIGateway.Utilities.SerializeToBinary(packet);
+
+            if (MyAPIGateway.Session.IsServer)
+            {
+                // Singleplayer or Listen-Server host: handle directly without loopback overhead
+                HandleClientSendRequest(MyAPIGateway.Multiplayer.MyId, packet);
+            }
+            else
+            {
+                MyAPIGateway.Multiplayer.SendMessageToServer(NetworkHandlerId, bytes, reliable: true);
+            }
+        }
+
+        /// <summary>
+        /// Called on the server when GridCommsSession delivers a packet to a reachable grid.
+        /// </summary>
+        public void BroadcastDeliveryToGridClients(IMyCubeGrid targetGrid, long senderBlockId, string channel, string message, byte[] rawData = null)
+        {
+            if (!MyAPIGateway.Session.IsServer || targetGrid == null || targetGrid.Closed)
+                return;
+
+            var packet = new CommsNetPacket
+            {
+                Direction = PacketDirection.ServerToClientDeliver,
+                SenderBlockId = senderBlockId,
+                TargetGridId = targetGrid.EntityId,
+                Channel = channel,
+                StringPayload = message,
+                BinaryPayload = rawData
+            };
+
+            byte[] bytes = MyAPIGateway.Utilities.SerializeToBinary(packet);
+
+            // Send only to players currently controlling/seated on the target grid (or nearby)
+            var players = new List<IMyPlayer>();
+            MyAPIGateway.Players.GetPlayers(players);
+
+            foreach (var player in players)
+            {
+                if (player.IsBot) continue;
+
+                // Filter: deliver to players seated on the target grid or within 500m of it
+                var controlledBlock = player.Controller?.ControlledEntity as IMyCubeBlock;
+                bool isOnGrid = controlledBlock != null && controlledBlock.CubeGrid == targetGrid;
+                bool isNearby = player.Character != null &&
+                                (player.GetPosition() - targetGrid.GetPosition()).LengthSquared() <= Math.Pow(GridCommsNetworkManager.Settings.ClientDeliveryRadiusMeters, 2);
+
+                if (isOnGrid || isNearby)
+                {
+                    if (player.SteamUserId == MyAPIGateway.Multiplayer.MyId)
+                        HandleServerDeliveryOnClient(packet); // Listen-server host
+                    else
+                        MyAPIGateway.Multiplayer.SendMessageTo(NetworkHandlerId, bytes, player.SteamUserId, reliable: true);
+                }
+            }
+        }
+
+        private void LoadConfigFromWorldStorage()
+        {
+            try
+            {
+                if (MyAPIGateway.Utilities.FileExistsInWorldStorage(ConfigFileName, typeof(GridCommsNetworkManager)))
+                {
+                    using (var reader = MyAPIGateway.Utilities.ReadFileInWorldStorage(ConfigFileName, typeof(GridCommsNetworkManager)))
+                    {
+                        Settings = MyAPIGateway.Utilities.SerializeFromXML<MadModSettings>(reader.ReadToEnd());
+                    }
+                }
+                else
+                {
+                    SaveConfigToWorldStorage();
+                }
+            }
+            catch
+            {
+                Settings = new MadModSettings();
+            }
+        }
+
+        public static void SaveConfigToWorldStorage()
+        {
+            try
+            {
+                string xml = MyAPIGateway.Utilities.SerializeToXML(Settings);
+                using (var writer = MyAPIGateway.Utilities.WriteFileInWorldStorage(ConfigFileName, typeof(GridCommsNetworkManager)))
+                {
+                    writer.Write(xml);
+                }
+            }
+            catch { }
+        }
+
+
+        private void OnNetworkMessageReceived(ushort handlerId, byte[] rawBytes, ulong senderSteamId, bool isFromServer)
+        {
+            if (rawBytes == null || rawBytes.Length == 0)
+                return;
+
+            // Reject oversized packets to protect server memory
+            if (rawBytes.Length > 32768)
+                return;
+
+            CommsNetPacket packet;
+            try
+            {
+                packet = MyAPIGateway.Utilities.SerializeFromBinary<CommsNetPacket>(rawBytes);
+            }
+            catch
+            {
+                return; // Malformed packet
+            }
+
+            if (packet == null) return;
+
+            if (packet.Direction == PacketDirection.ClientToServerSend && MyAPIGateway.Session.IsServer)
+            {
+                HandleClientSendRequest(senderSteamId, packet);
+            }
+            else if (packet.Direction == PacketDirection.ServerToClientDeliver && isFromServer)
+            {
+                HandleServerDeliveryOnClient(packet);
+            }
+            else if (packet.Direction == PacketDirection.ClientRequestConfig && MyAPIGateway.Session.IsServer)
+            {
+                var reply = new CommsNetPacket
+                {
+                    Direction = PacketDirection.ServerSyncConfig,
+                    ConfigPayload = Settings
+                };
+                MyAPIGateway.Multiplayer.SendMessageTo(NetworkHandlerId, MyAPIGateway.Utilities.SerializeToBinary(reply), senderSteamId, reliable: true);
+            }
+            else if (packet.Direction == PacketDirection.ServerSyncConfig && isFromServer && packet.ConfigPayload != null)
+            {
+                Settings = packet.ConfigPayload;
+            }
+            else if (packet.Direction == PacketDirection.ClientRequestReload && MyAPIGateway.Session.IsServer)
+            {
+                ReloadAndBroadcastConfig(senderSteamId);
+            }
+            else if (packet.Direction == PacketDirection.ServerChatMessage && isFromServer && !string.IsNullOrEmpty(packet.StringPayload))
+            {
+                MyAPIGateway.Utilities.ShowMessage("MadMod", packet.StringPayload);
+            }
+            else if (packet.Direction == PacketDirection.ClientRequestSetConfig && MyAPIGateway.Session.IsServer)
+            {
+                HandleSetConfigRequest(senderSteamId, packet.StringPayload);
+            }
+            else if (packet.Direction == PacketDirection.ClientRequestResetConfig && MyAPIGateway.Session.IsServer)
+            {
+                HandleResetConfigRequest(senderSteamId);
+            }
+        }
+
+        private void HandleResetConfigRequest(ulong requesterSteamId)
+        {
+            if (MyAPIGateway.Session.GetUserPromoteLevel(requesterSteamId) < MyPromoteLevel.Admin)
+            {
+                SendChatToPlayer(requesterSteamId, "You must be an Admin to reset the config.");
+                return;
+            }
+
+            // Overwrite active settings with fresh default values
+            Settings = new MadModSettings();
+
+            // Save defaults to MadModConfig.xml and push to all connected clients
+            SaveConfigToWorldStorage();
+            BroadcastConfigToClients();
+
+            SendChatToPlayer(requesterSteamId, "Config reset to default values, saved to World Storage, and synced.");
+        }
+
+
+        private void HandleSetConfigRequest(ulong requesterSteamId, string args)
+        {
+            if (MyAPIGateway.Session.GetUserPromoteLevel(requesterSteamId) < MyPromoteLevel.Admin)
+            {
+                SendChatToPlayer(requesterSteamId, "You must be an Admin to modify settings.");
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(args))
+            {
+                SendChatToPlayer(requesterSteamId, "Usage: /madmod set <property> <value>");
+                return;
+            }
+
+            string[] parts = args.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2)
+            {
+                SendChatToPlayer(requesterSteamId, "Usage: /madmod set <property> <value>");
+                return;
+            }
+
+            string prop = parts[0].ToLowerInvariant();
+            string rawVal = parts[1].Trim();
+            bool updated = false;
+
+            switch (prop)
+            {
+                case "minticksbetweensends":
+                    int minTicks;
+                    if (int.TryParse(rawVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out minTicks) && minTicks >= 0)
+                    {
+                        Settings.MinTicksBetweenSends = minTicks;
+                        updated = true;
+                    }
+                    break;
+
+                case "maxqueuesize":
+                    int maxQueue;
+                    if (int.TryParse(rawVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxQueue) && maxQueue > 0)
+                    {
+                        Settings.MaxQueueSize = maxQueue;
+                        updated = true;
+                    }
+                    break;
+
+                case "speedoflightmeterspertick":
+                case "speedoflight":
+                    double sol;
+                    if (double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out sol) && sol > 0)
+                    {
+                        Settings.SpeedOfLightMetersPerTick = sol;
+                        updated = true;
+                    }
+                    break;
+
+                case "clientdeliveryradiusmeters":
+                case "deliveryradius":
+                    double radius;
+                    if (double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out radius) && radius > 0)
+                    {
+                        Settings.ClientDeliveryRadiusMeters = radius;
+                        updated = true;
+                    }
+                    break;
+
+                case "thrustmultiplier":
+                    float thrust;
+                    if (float.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out thrust) && thrust > 0f)
+                    {
+                        Settings.ThrustMultiplier = thrust;
+                        updated = true;
+                    }
+                    break;
+
+                default:
+                    SendChatToPlayer(requesterSteamId, $"Unknown setting '{parts[0]}'. Valid: MinTicksBetweenSends, MaxQueueSize, SpeedOfLight, DeliveryRadius, ThrustMultiplier");
+                    return;
+            }
+
+            if (!updated)
+            {
+                SendChatToPlayer(requesterSteamId, $"Invalid value '{rawVal}' for {parts[0]}.");
+                return;
+            }
+
+            // Persist changes to MadModConfig.xml and push to all connected players
+            SaveConfigToWorldStorage();
+            BroadcastConfigToClients();
+
+            SendChatToPlayer(requesterSteamId, $"Updated {parts[0]} to {rawVal}, saved to World Storage, and synced.");
+        }
+
+        private void BroadcastConfigToClients()
+        {
+            var syncPacket = new CommsNetPacket
+            {
+                Direction = PacketDirection.ServerSyncConfig,
+                ConfigPayload = Settings
+            };
+            byte[] bytes = MyAPIGateway.Utilities.SerializeToBinary(syncPacket);
+
+            var players = new List<IMyPlayer>();
+            MyAPIGateway.Players.GetPlayers(players);
+            foreach (var player in players)
+            {
+                if (!player.IsBot && player.SteamUserId != MyAPIGateway.Multiplayer.MyId)
+                {
+                    MyAPIGateway.Multiplayer.SendMessageTo(NetworkHandlerId, bytes, player.SteamUserId, reliable: true);
+                }
+            }
+        }
+
+
+        private void ReloadAndBroadcastConfig(ulong requesterSteamId)
+        {
+            // Verify the requester is at least an Admin on the server
+            MyPromoteLevel level = MyAPIGateway.Session.GetUserPromoteLevel(requesterSteamId);
+            if (level < MyPromoteLevel.Admin)
+            {
+                if (requesterSteamId == MyAPIGateway.Multiplayer.MyId)
+                    SendChatToPlayer(requesterSteamId, "You must be an Admin to reload the config.");
+                return;
+            }
+
+            // Re-read MadModConfig.xml from World Storage
+            LoadConfigFromWorldStorage();
+
+            BroadcastConfigToClients();
+
+            // Confirm to the host/admin
+            if (requesterSteamId == MyAPIGateway.Multiplayer.MyId)
+                SendChatToPlayer(requesterSteamId, "Config reloaded from World Storage and synced to clients.");
+        }
+
+        private void SendChatToPlayer(ulong targetSteamId, string message)
+        {
+            if (targetSteamId == MyAPIGateway.Multiplayer.MyId)
+            {
+                MyAPIGateway.Utilities.ShowMessage("MadMod", message);
+                return;
+            }
+
+            var chatPacket = new CommsNetPacket
+            {
+                Direction = PacketDirection.ServerChatMessage,
+                StringPayload = message
+            };
+
+            byte[] bytes = MyAPIGateway.Utilities.SerializeToBinary(chatPacket);
+            MyAPIGateway.Multiplayer.SendMessageTo(NetworkHandlerId, bytes, targetSteamId, reliable: true);
+        }
+
+        private void HandleClientSendRequest(ulong senderSteamId, CommsNetPacket packet)
+        {
+            IMyEntity entity;
+            if (!MyAPIGateway.Entities.TryGetEntityById(packet.SenderBlockId, out entity))
+                return;
+
+            var senderBlock = entity as IMyTerminalBlock;
+            if (senderBlock == null || senderBlock.Closed || !senderBlock.IsWorking)
+                return;
+
+            // Security check: verify the requesting Steam user actually has access to this block
+            long playerIdentityId = MyAPIGateway.Players.TryGetIdentityId(senderSteamId);
+            if (!senderBlock.HasPlayerAccess(playerIdentityId))
+                return;
+
+            // Forward into your server-side antenna relay queue
+            GridCommsSession.Instance?.TrySendMessage(
+                senderBlock,
+                packet.Channel,
+                packet // Pass the validated DTO as payload
+            );
+        }
+
+        private void HandleServerDeliveryOnClient(CommsNetPacket packet)
+        {
+            if (packet == null) return;
+
+            IMyEntity gridEntity;
+            if (!MyAPIGateway.Entities.TryGetEntityById(packet.TargetGridId, out gridEntity))
+                return;
+
+            var grid = gridEntity as IMyCubeGrid;
+            if (grid == null) return;
+
+            // Forward the validated packet to any active TSS displays on this client
+            OnClientPacketDelivered?.Invoke(packet);
+
+            // Trigger client-side UI, LCD text updates, sound effects, or HUD notifications here
+        }
+    }
+}
