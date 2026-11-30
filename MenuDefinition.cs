@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using Sandbox.ModAPI;
 using VRage.Game.ModAPI;
-using SpaceEngineers.Game.ModAPI;
 
 namespace MadMod
 {

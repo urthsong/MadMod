@@ -107,21 +107,46 @@ public class CustomMenuTSS : MyTSSCommon
 
     public override void Run()
     {
-        base.Run();
-        // Refresh every ~3 seconds (18 ticks at Update10) to catch block renames
-        _ticksSinceLastRefresh++;
-        if (_ticksSinceLastRefresh >= 18)
+        try
         {
-            _isDirty = true;
-            _ticksSinceLastRefresh = 0;
-        }
+            base.Run();
+            // Refresh every ~3 seconds (18 ticks at Update10) to catch block renames
+            _ticksSinceLastRefresh++;
+            if (_ticksSinceLastRefresh >= 18)
+            {
+                _isDirty = true;
+                _ticksSinceLastRefresh = 0;
+            }
 
-        if (_isDirty)
-        {
-            RefreshMenu();
-            _isDirty = false;
+            if (_isDirty)
+            {
+                RefreshMenu();
+                _isDirty = false;
+            }
+            DrawMenu();
         }
-        DrawMenu();
+        catch (Exception ex)
+        {
+            DrawError(ex);
+        }
+    }
+
+    private void DrawError(Exception ex)
+    {
+        MyLog.Default.WriteLine($"[MadMod] Exception in CustomMenuTSS.Run: {ex}");
+        using (var frame = m_surface.DrawFrame())
+        {
+            frame.Add(new MySprite()
+            {
+                Type = SpriteType.TEXT,
+                Data = $"MAD Menu Error: {ex.Message}",
+                Position = _viewport.Position + new Vector2(16f, 16f),
+                RotationOrScale = 0.8f,
+                Color = Color.Red,
+                Alignment = TextAlignment.LEFT,
+                FontId = "White"
+            });
+        }
     }
 
     private void RefreshMenu()

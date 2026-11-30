@@ -5,6 +5,7 @@ using Sandbox.ModAPI.Ingame; // Only for MyLaserAntennaStatus enum
 using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.ModAPI;
+using VRage.Utils;
 using VRageMath;
 
 using IMyRadioAntenna = Sandbox.ModAPI.IMyRadioAntenna;
@@ -37,20 +38,42 @@ namespace MadMod
 
         public override void LoadData()
         {
-            Instance = this;
-            MyAPIGateway.Entities.OnEntityAdd += OnEntityAdd;
-            MyAPIGateway.Entities.OnEntityRemove += OnEntityRemove;
+            try
+            {
+                Instance = this;
+                MyAPIGateway.Entities.OnEntityAdd += OnEntityAdd;
+                MyAPIGateway.Entities.OnEntityRemove += OnEntityRemove;
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception in GridCommsSession.LoadData: {ex}");
+                MyAPIGateway.Utilities.InvokeOnGameThread(() =>
+{
+    throw new ModCrashedException(ex, ModContext);
+});
+            }
         }
 
         protected override void UnloadData()
         {
-            MyAPIGateway.Entities.OnEntityAdd -= OnEntityAdd;
-            MyAPIGateway.Entities.OnEntityRemove -= OnEntityRemove;
-            _radioAntennas.Clear();
-            _laserAntennas.Clear();
-            _lastSendTickBySender.Clear();
-            _pendingPackets.Clear();
-            Instance = null;
+            try
+            {
+                MyAPIGateway.Entities.OnEntityAdd -= OnEntityAdd;
+                MyAPIGateway.Entities.OnEntityRemove -= OnEntityRemove;
+                _radioAntennas.Clear();
+                _laserAntennas.Clear();
+                _lastSendTickBySender.Clear();
+                _pendingPackets.Clear();
+                Instance = null;
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception in GridCommsSession.UnloadData: {ex}");
+            }
+            finally
+            {
+                Instance = null;
+            }
         }
 
         private void OnEntityAdd(VRage.ModAPI.IMyEntity entity)
