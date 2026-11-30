@@ -39,6 +39,8 @@ public class CustomMenuTSS : MyTSSCommon
 
 
         MenuCommandBus.OnCommandReceived += HandleMenuCommand;
+        GridCommsNetworkManager.OnClientPacketDelivered += OnPacketReceived;
+        DroneFleetController.OnFleetStateUpdated += OnFleetUpdated;
 
         // Subscribe to incoming network packets
         GridCommsNetworkManager.OnClientPacketDelivered += OnPacketReceived;
@@ -53,8 +55,13 @@ public class CustomMenuTSS : MyTSSCommon
         _rootMenu = MenuDefinition.BuildMenuTreeForGrid(_grid);
     }
 
+    private void OnFleetUpdated()
+    {
+        _isDirty = true;
+    }
+
     private void OnPacketReceived(CommsNetPacket packet)
-   {
+    {
         // Ensure this TSS belongs to a block on the grid that received the transmission
         if (m_block == null || m_block.Closed || m_block.CubeGrid.EntityId != packet.TargetGridId)
             return;
@@ -64,7 +71,7 @@ public class CustomMenuTSS : MyTSSCommon
         // if (packet.Channel != _subscribedChannel) return;
 
         string formattedLine = $"[{packet.Channel}] {packet.StringPayload}";
-            
+
         if (_messageLog.Count >= MaxLines)
             _messageLog.Dequeue();
 
@@ -72,7 +79,7 @@ public class CustomMenuTSS : MyTSSCommon
         //TODO the new lines need to be added as menu items to the network section for drones
         _isDirty = true;
     }
-    
+
 
     private void OnGridChanged(IMySlimBlock slimBlock)
     {
@@ -88,6 +95,8 @@ public class CustomMenuTSS : MyTSSCommon
     {
         MenuCommandBus.OnCommandReceived -= HandleMenuCommand;
         GridCommsNetworkManager.OnClientPacketDelivered -= OnPacketReceived;
+        DroneFleetController.OnFleetStateUpdated -= OnFleetUpdated;
+
         if (_grid != null)
         {
             _grid.OnBlockAdded -= OnGridChanged;
@@ -202,16 +211,45 @@ public class CustomMenuTSS : MyTSSCommon
                     });
                 }
 
+                string fullLabel = currentItems[i].Label;
+                string mainText = fullLabel;
+                string badgeText = null;
+
+                // Extract trailing "[...]" badge if present
+                int bracketIdx = fullLabel.LastIndexOf('[');
+                if (bracketIdx > 0 && fullLabel.EndsWith("]"))
+                {
+                    mainText = fullLabel.Substring(0, bracketIdx).TrimEnd();
+                    badgeText = fullLabel.Substring(bracketIdx);
+                }
+
+                // Left-aligned ship/menu label
                 frame.Add(new MySprite()
                 {
                     Type = SpriteType.TEXT,
-                    Data = currentItems[i].Label,
+                    Data = mainText,
                     Position = rowPos + new Vector2(10, 4),
                     RotationOrScale = 0.9f,
                     Color = isSelected ? Color.White : Color.Gray,
                     Alignment = TextAlignment.LEFT,
                     FontId = "White"
                 });
+
+                // Right-aligned color-coded status badge
+                if (!string.IsNullOrEmpty(badgeText))
+                {
+                    Color badgeColor = GetBadgeColor(badgeText);
+                    frame.Add(new MySprite()
+                    {
+                        Type = SpriteType.TEXT,
+                        Data = badgeText,
+                        Position = rowPos + new Vector2(rowWidth - 10f, 6f),
+                        RotationOrScale = 0.78f,
+                        Color = badgeColor,
+                        Alignment = TextAlignment.RIGHT,
+                        FontId = "White"
+                    });
+                }
             }
 
             // 5. Draw a proportional scrollbar on the right if the list overflows
@@ -249,6 +287,19 @@ public class CustomMenuTSS : MyTSSCommon
             }
         }
     }
+    private Color GetBadgeColor(string badge)
+    {
+        if (badge.Contains("COAST")) return new Color(80, 255, 160);  // Mint Green (zero-thrust drift)
+        if (badge.Contains("FOLLOW")) return new Color(0, 210, 255);   // Bright Cyan (active formation)
+        if (badge.Contains("PATROL")) return new Color(255, 185, 50);  // Amber
+        if (badge.Contains("HOME")) return new Color(255, 230, 90);  // Gold
+        if (badge.Contains("LINKED")) return new Color(130, 190, 255); // Soft Blue
+        if (badge.Contains("LEAD")) return new Color(200, 130, 255); // Violet (sub-leader node)
+        if (badge.Contains("OTHER-LDR")) return new Color(130, 130, 130); // Dim Gray (assigned elsewhere)
+        if (badge.Contains("COMBAT")) return new Color(255, 80, 80); // Red (combat override)
+        return Color.LightGray;
+    }
+
 
 
     private void HandleMenuCommand(long blockEntityId, MenuCommand command)
