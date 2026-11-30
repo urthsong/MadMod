@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 using Sandbox.ModAPI;
 using Sandbox.ModAPI.Interfaces.Terminal;
@@ -21,9 +22,21 @@ namespace MadMod
 
         protected override void UnloadData()
         {
-            MenuNetworkSync.Unregister();
-            ServerMenuExecutor.Clear();
-            MyAPIGateway.TerminalControls.CustomActionGetter -= OnCustomActionGetter;
+            try
+            {
+                MenuNetworkSync.Unregister();
+                ServerMenuExecutor.Clear();
+                MyAPIGateway.TerminalControls.CustomActionGetter -= OnCustomActionGetter;
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception in MenuTerminalControlsSession.UnloadData: {ex}");
+            }
+            finally
+            {
+                _textPanelControlsAdded = false;
+                _cockpitControlsAdded = false;
+            }
         }
 
         private void OnCustomActionGetter(IMyTerminalBlock block, System.Collections.Generic.List<IMyTerminalAction> actions)

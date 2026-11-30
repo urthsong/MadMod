@@ -26,12 +26,23 @@ namespace MadMod
 
         public override void LoadData()
         {
-            Instance = this;
-            MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(FleetSyncChannelId, OnFleetSyncReceived);
-
-            if (MyAPIGateway.Session.IsServer)
+            try
             {
-                LoadDroneStatesFromWorldStorage();
+                Instance = this;
+                MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(FleetSyncChannelId, OnFleetSyncReceived);
+
+                if (MyAPIGateway.Session.IsServer)
+                {
+                    LoadDroneStatesFromWorldStorage();
+                }
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception in DroneFleetController.LoadData: {ex}");
+                MyAPIGateway.Utilities.InvokeOnGameThread(() =>
+{
+    throw new ModCrashedException(ex, ModContext);
+});
             }
         }
 
@@ -57,15 +68,26 @@ namespace MadMod
 
         protected override void UnloadData()
         {
-            MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(FleetSyncChannelId, OnFleetSyncReceived);
-
-            if (MyAPIGateway.Session != null && MyAPIGateway.Session.IsServer && GridCommsSession.Instance != null)
+            try
             {
-                GridCommsSession.Instance.OnPacketDelivered -= OnGridPacketDelivered;
+                MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(FleetSyncChannelId, OnFleetSyncReceived);
+
+                if (MyAPIGateway.Session != null && MyAPIGateway.Session.IsServer && GridCommsSession.Instance != null)
+                {
+                    GridCommsSession.Instance.OnPacketDelivered -= OnGridPacketDelivered;
+                }
+                _droneStates.Clear();
+                OnFleetStateUpdated = null;
+                Instance = null;
             }
-            _droneStates.Clear();
-            OnFleetStateUpdated = null;
-            Instance = null;
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception in DroneFleetController.UnloadData: {ex}");
+            }
+            finally
+            {
+                Instance = null;
+            }
         }
 
         public string GetStatusBadge(long targetGridId, long commandGridId)
@@ -581,14 +603,16 @@ namespace MadMod
             {
                 ReleaseThrusterOverrides(droneGrid);
                 SetGridDampeners(droneGrid, false);
-                AlignGridToTargetOrientation(droneGrid, leaderEnt.WorldMatrix);
+                AlignGridToTargetOrientation(droneGrid, leaderMatrix);
+                //AlignGridToTargetOrientation(droneGrid, leaderEnt.WorldMatrix);
             }
             else
             {
                 // Briefly use thrusters to match slot & velocity, then return to zero-thrust drift
                 SetGridDampeners(droneGrid, true);
                 FlyGridToTarget(droneGrid, targetPos, leaderVel, maxSpeed: 100.0);
-                AlignGridToTargetOrientation(droneGrid, leaderEnt.WorldMatrix);
+                AlignGridToTargetOrientation(droneGrid, leaderMatrix);
+                //AlignGridToTargetOrientation(droneGrid, leaderEnt.WorldMatrix);
             }
         }
         private void UpdateReturnHomePhysics(IMyCubeGrid droneGrid, DroneState state)
@@ -864,71 +888,6 @@ namespace MadMod
 
             return grid.WorldMatrix;
         }
-
-
-
-
-        /*private void AlignGridToTargetOrientation(IMyCubeGrid droneGrid, MatrixD targetMatrix)
-        {
-            var blocks = new List<IMySlimBlock>();
-            droneGrid.GetBlocks(blocks, b => b.FatBlock is IMyGyro && b.FatBlock.IsFunctional);
-            if (blocks.Count == 0) return;
-
-            MatrixD shipMatrix = GetShipReferenceMatrix(droneGrid);
-
-            // 1. Primary alignment: rotate ship Forward to target Forward
-            Vector3D fwdCross = Vector3D.Cross(shipMatrix.Forward, targetMatrix.Forward);
-            double fwdDot = Vector3D.Dot(shipMatrix.Forward, targetMatrix.Forward);
-
-            Vector3D rotAxisWorld;
-            if (fwdDot < -0.999)
-            {
-                // 180 degrees opposite: rotate around ship's Up axis to break symmetry cleanly
-                rotAxisWorld = shipMatrix.Up * Math.PI;
-            }
-            else
-            {
-                double angle = Math.Acos(MathHelper.Clamp(fwdDot, -1.0, 1.0));
-                rotAxisWorld = fwdCross.LengthSquared() > 1e-12
-                    ? Vector3D.Normalize(fwdCross) * angle
-                    : Vector3D.Zero;
-            }
-
-            // 2. Roll alignment: once within ~30 degrees of target Forward, also align Up vector
-            if (fwdDot > 0.85)
-            {
-                Vector3D upCross = Vector3D.Cross(shipMatrix.Up, targetMatrix.Up);
-                rotAxisWorld += upCross * 0.8;
-            }
-
-            // 3. Subtract current angular velocity for strong damping (prevents overshoot/spinning)
-            Vector3D worldAngVel = droneGrid.Physics != null
-                ? (Vector3D)droneGrid.Physics.AngularVelocity
-                : Vector3D.Zero;
-
-            Vector3D desiredWorldAngVel = (rotAxisWorld * 1.5) - (worldAngVel * 1.2);
-
-            foreach (var b in blocks)
-            {
-                var gyro = b.FatBlock as IMyGyro;
-                if (gyro == null || !gyro.Enabled) continue;
-
-                // Transform world angular velocity command into THIS gyro's local orientation
-                MatrixD invGyroRot = MatrixD.Transpose(gyro.WorldMatrix.GetOrientation());
-                Vector3D gyroLocal = Vector3D.TransformNormal(desiredWorldAngVel, invGyroRot);
-
-                // Verified Space Engineers IMyGyro sign conventions:
-                // Pitch: +X = nose up
-                // Yaw:   -Y = nose right (VRage +Y is nose left, so Yaw MUST be negated!)
-                // Roll:  -Z = roll right (VRage +Z is backward, so Roll MUST be negated!)
-                float radToRpm = 9.5493f;
-                gyro.GyroOverride = true;
-                gyro.Pitch = MathHelper.Clamp((float)(gyroLocal.X * radToRpm), -10f, 10f);
-                gyro.Yaw = MathHelper.Clamp((float)(-gyroLocal.Y * radToRpm), -10f, 10f);
-                gyro.Roll = MathHelper.Clamp((float)(-gyroLocal.Z * radToRpm), -10f, 10f);
-            }
-        }*/
-
 
         private void ReleaseThrusterOverrides(IMyCubeGrid droneGrid)
         {

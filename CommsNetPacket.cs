@@ -5,6 +5,7 @@ using ProtoBuf;
 using Sandbox.ModAPI;
 using VRage.Game.Components;
 using VRage.Game.ModAPI;
+using VRage.Utils;
 using VRage.ModAPI;
 
 namespace MadMod
@@ -61,11 +62,22 @@ namespace MadMod
 
         public override void LoadData()
         {
-            MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(NetworkHandlerId, OnNetworkMessageReceived);
-            MyAPIGateway.Utilities.MessageEntered += OnChatMessageEntered;
-            if (MyAPIGateway.Session.IsServer)
+            try
             {
-                LoadConfigFromWorldStorage();
+                MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(NetworkHandlerId, OnNetworkMessageReceived);
+                MyAPIGateway.Utilities.MessageEntered += OnChatMessageEntered;
+                if (MyAPIGateway.Session.IsServer)
+                {
+                    LoadConfigFromWorldStorage();
+                }
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception in GridCommsNetworkManager.LoadData: {ex}");
+                MyAPIGateway.Utilities.InvokeOnGameThread(() =>
+                {
+                    throw new ModCrashedException(ex, ModContext);
+                });
             }
         }
 
@@ -93,9 +105,20 @@ namespace MadMod
 
         protected override void UnloadData()
         {
-            MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(NetworkHandlerId, OnNetworkMessageReceived);
-            MyAPIGateway.Utilities.MessageEntered -= OnChatMessageEntered;
-            OnClientPacketDelivered = null; // Prevent memory leaks across world reloads
+            try
+            {
+                MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(NetworkHandlerId, OnNetworkMessageReceived);
+                MyAPIGateway.Utilities.MessageEntered -= OnChatMessageEntered;
+                OnClientPacketDelivered = null; // Prevent memory leaks across world reloads
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception in GridCommsNetworkManager.UnloadData: {ex}");
+            }
+            finally
+            {
+                OnClientPacketDelivered = null;
+            }
         }
 
         private void OnChatMessageEntered(string messageText, ref bool sendToOthers)
@@ -303,7 +326,10 @@ namespace MadMod
                     writer.Write(xml);
                 }
             }
-            catch { }
+            catch(Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Exception saving config to World Storage: {ex}");
+            }
         }
 
 
