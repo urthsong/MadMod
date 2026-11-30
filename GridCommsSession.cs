@@ -180,6 +180,55 @@ namespace MadMod
             }
         }
 
+        public List<IMyCubeGrid> GetReachableFriendlyGrids(IMyCubeGrid sourceGrid)
+        {
+            var results = new List<IMyCubeGrid>();
+            if (sourceGrid == null || sourceGrid.BigOwners == null || sourceGrid.BigOwners.Count == 0)
+                return results;
+
+            long ownerId = sourceGrid.BigOwners[0];
+            var reachable = ResolveReachableGridsWithDistance(sourceGrid, ownerId);
+
+            var sourceGroup = new HashSet<IMyCubeGrid>();
+            MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Logical, sourceGroup);
+
+            foreach (var kvp in reachable)
+            {
+                var grid = kvp.Key;
+                if (grid == null || grid.MarkedForClose || grid.IsStatic)
+                    continue;
+
+                // Exclude self and attached subgrids
+                if (sourceGroup.Contains(grid))
+                    continue;
+
+                // Must be owned by the same player or same faction
+                if (grid.BigOwners == null || grid.BigOwners.Count == 0)
+                    continue;
+
+                long targetOwner = grid.BigOwners[0];
+                bool isFriendly = (targetOwner == ownerId);
+                if (!isFriendly)
+                {
+                    var f1 = MyAPIGateway.Session.Factions.TryGetPlayerFaction(ownerId);
+                    var f2 = MyAPIGateway.Session.Factions.TryGetPlayerFaction(targetOwner);
+                    isFriendly = (f1 != null && f1 == f2);
+                }
+
+                if (isFriendly)
+                    results.Add(grid);
+            }
+
+            // Sort deterministically so Client and Server menu indices always match
+            results.Sort((a, b) =>
+            {
+                int cmp = string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+                return cmp != 0 ? cmp : a.EntityId.CompareTo(b.EntityId);
+            });
+
+            return results;
+        }
+
         private Dictionary<IMyCubeGrid, double> ResolveReachableGridsWithDistance(IMyCubeGrid sourceGrid, long ownerId)
         {
             var validRadios = new List<IMyRadioAntenna>();
