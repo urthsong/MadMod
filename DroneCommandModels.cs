@@ -22,7 +22,11 @@ namespace MadMod
         SetFormationOffset = 12,
         UnassignLeader = 13,
         ApplyFormationPreset = 14,
-        StopFollow = 15
+        StopFollow = 15,
+        SetHomePosition = 16,
+        ClearHomePosition = 17,
+        AddPatrolWaypoint = 18,
+        ClearPatrolWaypoints = 19
     }
 
     public enum FormationPresetType : byte
@@ -67,6 +71,9 @@ namespace MadMod
 
         [ProtoMember(4)]
         public bool IsInCombatOverride;
+
+        [ProtoMember(5)]
+        public int PatrolWaypointCount;
     }
 
     [ProtoContract]
@@ -86,6 +93,8 @@ namespace MadMod
         public bool HasHomePosition;
         public DroneOrderType CurrentOrder;
         public int PatrolWaypointIndex;
+        public List<Vector3D> PatrolWaypoints = new List<Vector3D>();
+        public int SyncedWaypointCount;
         public bool PropulsionEnabled = true;
 
         // Combat Override Auto-Resume tracking

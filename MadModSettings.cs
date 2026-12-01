@@ -19,5 +19,8 @@ namespace MadMod
 
         [ProtoMember(5)]
         public float ThrustMultiplier = 1.0f; // For your ship control logic
+
+        [ProtoMember(6)]
+        public double ParkingStandoffRadiusMeters = 80.0;
     }
 }

@@ -326,7 +326,7 @@ namespace MadMod
                     writer.Write(xml);
                 }
             }
-            catch(Exception ex)
+            catch (Exception ex)
             {
                 MyLog.Default.WriteLine($"[MadMod] Exception saving config to World Storage: {ex}");
             }
@@ -482,6 +482,16 @@ namespace MadMod
                     if (float.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out thrust) && thrust > 0f)
                     {
                         Settings.ThrustMultiplier = thrust;
+                        updated = true;
+                    }
+                    break;
+
+                case "parkingstandoffradiusmeters":
+                case "standoffradius":
+                    double standoff;
+                    if (double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out standoff) && standoff >= 10.0)
+                    {
+                        Settings.ParkingStandoffRadiusMeters = standoff;
                         updated = true;
                     }
                     break;
