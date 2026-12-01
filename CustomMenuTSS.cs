@@ -42,9 +42,6 @@ public class CustomMenuTSS : MyTSSCommon
         GridCommsNetworkManager.OnClientPacketDelivered += OnPacketReceived;
         DroneFleetController.OnFleetStateUpdated += OnFleetUpdated;
 
-        // Subscribe to incoming network packets
-        GridCommsNetworkManager.OnClientPacketDelivered += OnPacketReceived;
-
         if (_grid != null)
         {
             _grid.OnBlockAdded += OnGridChanged;

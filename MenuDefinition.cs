@@ -37,6 +37,9 @@ namespace MadMod
 
             rootItems.Add(new MenuItem("Config", DoNothing));
 
+            int fleetWpCount = DroneFleetController.Instance?.GetMaxSubordinateWaypointCount(grid.EntityId) ?? 0;
+            string fleetPatrolLabel = fleetWpCount > 0 ? $"Patrol ({fleetWpCount} WPs)" : "Patrol";
+
             var gpsSubMenu = new List<MenuItem>()
             {
                 new MenuItem("Show Locations", DoNothing)
@@ -54,8 +57,12 @@ namespace MadMod
                 new MenuItem("Stop Follow", () => SendFleetOrder(grid, DroneOrderType.StopFollow)),
                 new MenuItem("Set Formation Offset", () => SendFleetOrder(grid, DroneOrderType.SetFormationOffset)),
                 new MenuItem("Coast (Space)", () => SendFleetOrder(grid, DroneOrderType.Coast)),
+                new MenuItem("Set Home Position", () => SendFleetOrder(grid, DroneOrderType.SetHomePosition)),
+                new MenuItem("Clear Home Position", () => SendFleetOrder(grid, DroneOrderType.ClearHomePosition)),
                 new MenuItem("Return Home", () => SendFleetOrder(grid, DroneOrderType.ReturnHome)),
-                new MenuItem("Patrol", () => SendFleetOrder(grid, DroneOrderType.Patrol)),
+                new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(grid, DroneOrderType.AddPatrolWaypoint)),
+                new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(grid, DroneOrderType.ClearPatrolWaypoints)),
+                new MenuItem(fleetPatrolLabel, () => SendFleetOrder(grid, DroneOrderType.Patrol)),
                 new MenuItem("Enable Offensive AI", () => SendFleetOrder(grid, DroneOrderType.EnableOffensiveAI)),
                 new MenuItem("Disable Offensive AI", () => SendFleetOrder(grid, DroneOrderType.DisableOffensiveAI)),
                 new MenuItem("Enable Defensive AI", () => SendFleetOrder(grid, DroneOrderType.EnableDefensiveAI)),
@@ -82,6 +89,8 @@ namespace MadMod
             foreach (var targetGrid in reachableGrids)
             {
                 long targetId = targetGrid.EntityId;
+                int shipWpCount = DroneFleetController.Instance?.GetPatrolWaypointCount(targetId) ?? 0;
+                string shipPatrolLabel = shipWpCount > 0 ? $"Patrol ({shipWpCount} WPs)" : "Patrol";
                 string baseName = string.IsNullOrWhiteSpace(targetGrid.DisplayName)
                     ? $"Grid {targetId}"
                     : targetGrid.DisplayName;
@@ -105,8 +114,12 @@ namespace MadMod
                     new MenuItem("Follow Leader", () => SendFleetOrder(commandGrid, DroneOrderType.FollowLeader, targetId)),
                     new MenuItem("Stop Follow", () => SendFleetOrder(commandGrid, DroneOrderType.StopFollow, targetId)),
                     new MenuItem("Coast (Space)", () => SendFleetOrder(commandGrid, DroneOrderType.Coast, targetId)),
+                    new MenuItem("Set Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.SetHomePosition, targetId)),
+                    new MenuItem("Clear Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.ClearHomePosition)),
                     new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)),
-                    new MenuItem("Patrol", () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
+                    new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)),
+                    new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)),
+                    new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
                     new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)),
                     new MenuItem("Enable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableOffensiveAI, targetId)),
                     new MenuItem("Disable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableOffensiveAI, targetId)),
@@ -165,7 +178,7 @@ namespace MadMod
                 Order = order,
                 TargetDroneGridId = targetDroneId,
                 LeaderGridId = commandGrid.EntityId,
-                HomePosition = commandGrid.GetPosition()
+                HomePosition = commandGrid.GetPosition() + (commandGrid.WorldMatrix.Up * 50.0)
             };
 
             var netWrapper = new CommsNetPacket
