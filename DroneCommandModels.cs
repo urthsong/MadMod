@@ -74,6 +74,19 @@ namespace MadMod
 
         [ProtoMember(5)]
         public int PatrolWaypointCount;
+
+        [ProtoMember(6)]
+        public float SpeedMetersPerSec;
+
+        [ProtoMember(7)]
+        public float PowerPercent; // 0.0 to 100.0 (average stored battery %)
+
+        [ProtoMember(8)]
+        public float HydrogenPercent; // 0.0 to 100.0 (average H2 tank fill %, -1 if no H2 tanks)
+
+        [ProtoMember(9)]
+        public float HullIntegrityPercent; // 0.0 to 100.0 (functional blocks / total blocks)
+
     }
 
     [ProtoContract]
@@ -107,6 +120,20 @@ namespace MadMod
 
         [XmlIgnore]
         public int AvoidanceExpireTick;
+        // Runtime synced telemetry (excluded from XML save)
+
+        [XmlIgnore]
+        public float SyncedSpeed;
+
+        [XmlIgnore]
+        public float SyncedPowerPercent = 100f;
+
+        [XmlIgnore]
+        public float SyncedHydrogenPercent = -1f;
+
+        [XmlIgnore]
+        public float SyncedIntegrityPercent = 100f;
+
     }
 
     [XmlRoot("MadModDroneFleet")]

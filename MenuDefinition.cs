@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Sandbox.ModAPI;
 using VRage.Game.ModAPI;
+using VRageMath;
 
 namespace MadMod
 {
@@ -35,18 +36,18 @@ namespace MadMod
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
             if (gts == null) return new MenuItem("MAIN MENU", rootItems);
 
-            rootItems.Add(new MenuItem("Config", DoNothing));
-
             int fleetWpCount = DroneFleetController.Instance?.GetMaxSubordinateWaypointCount(grid.EntityId) ?? 0;
             string fleetPatrolLabel = fleetWpCount > 0 ? $"Patrol ({fleetWpCount} WPs)" : "Patrol";
 
-            var gpsSubMenu = new List<MenuItem>()
+            var navSubMenu = new List<MenuItem>()
             {
-                new MenuItem("Show Locations", DoNothing)
+                new MenuItem("Lidar", DoNothing),
+                new MenuItem("Align To", DoNothing),
+                new MenuItem("Toggle Flight Mode", DoNothing),
+                new MenuItem("Set Target", DoNothing),
+                new MenuItem("Move", DoNothing),
             };
-            rootItems.Add(new MenuItem("GPS", gpsSubMenu));
-
-            rootItems.Add(new MenuItem("Nav", DoNothing));
+            rootItems.Add(new MenuItem("Nav", navSubMenu));
 
             var networkShipsMenu = BuildDroneNetworkSubMenu(grid);
 
@@ -129,6 +130,24 @@ namespace MadMod
                     new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.DisableMove, targetId))
                 };
 
+                double distMeters = Vector3D.Distance(commandGrid.GetPosition(), targetGrid.GetPosition());
+                string distStr = distMeters >= 1000.0 ? $"{distMeters / 1000.0:F2} km" : $"{distMeters:F0} m";
+
+                var dState = DroneFleetController.Instance?.GetDroneState(targetId);
+                float spd = dState != null ? dState.SyncedSpeed : (targetGrid.Physics != null ? targetGrid.Physics.LinearVelocity.Length() : 0f);
+                float pwr = dState != null ? dState.SyncedPowerPercent : 100f;
+                float h2 = dState != null ? dState.SyncedHydrogenPercent : -1f;
+                float hull = dState != null ? dState.SyncedIntegrityPercent : 100f;
+
+                var telemetrySubMenu = new List<MenuItem>()
+{
+    new MenuItem($"Range: {distStr}", DoNothing),
+    new MenuItem($"Speed: {spd:F1} m/s", DoNothing),
+    new MenuItem($"Battery: {pwr:F0}%", DoNothing),
+    new MenuItem(h2 >= 0f ? $"Hydrogen: {h2:F0}%" : "Hydrogen: N/A", DoNothing),
+    new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
+};
+                shipItems.Add(new MenuItem("Telemetry", telemetrySubMenu));
                 shipItems.Add(new MenuItem(displayLabel, singleShipCommands));
             }
 
