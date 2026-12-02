@@ -157,7 +157,11 @@ namespace MadMod
                                 LeaderGridId = e.LeaderGridId,
                                 CurrentOrder = e.CurrentOrder,
                                 IsInCombatOverride = e.IsInCombatOverride,
-                                SyncedWaypointCount = e.PatrolWaypointCount
+                                SyncedWaypointCount = e.PatrolWaypointCount,
+                                SyncedSpeed = e.SpeedMetersPerSec,
+                                SyncedPowerPercent = e.PowerPercent,
+                                SyncedHydrogenPercent = e.HydrogenPercent,
+                                SyncedIntegrityPercent = e.HullIntegrityPercent
                             };
                         }
                     }
@@ -226,13 +230,33 @@ namespace MadMod
             var packet = new DroneFleetSyncPacket();
             foreach (var kvp in _droneStates)
             {
+                IMyEntity ent;
+                float spd = 0f, pwr = 100f, h2 = -1f, hull = 100f;
+                if (MyAPIGateway.Entities.TryGetEntityById(kvp.Value.DroneGridId, out ent) && !ent.MarkedForClose)
+                {
+                    var g = ent as IMyCubeGrid;
+                    if (g != null)
+                    {
+                        SampleGridTelemetry(g, out spd, out pwr, out h2, out hull);
+                    }
+                }
+
+                kvp.Value.SyncedSpeed = spd;
+                kvp.Value.SyncedPowerPercent = pwr;
+                kvp.Value.SyncedHydrogenPercent = h2;
+                kvp.Value.SyncedIntegrityPercent = hull;
+
                 packet.Entries.Add(new DroneSyncEntry
                 {
                     DroneGridId = kvp.Value.DroneGridId,
                     LeaderGridId = kvp.Value.LeaderGridId,
                     CurrentOrder = kvp.Value.CurrentOrder,
                     IsInCombatOverride = kvp.Value.IsInCombatOverride,
-                    PatrolWaypointCount = kvp.Value.PatrolWaypoints?.Count ?? 0
+                    PatrolWaypointCount = kvp.Value.PatrolWaypoints?.Count ?? 0,
+                    SpeedMetersPerSec = spd,
+                    PowerPercent = pwr,
+                    HydrogenPercent = h2,
+                    HullIntegrityPercent = hull
                 });
             }
             return MyAPIGateway.Utilities.SerializeToBinary(packet);
@@ -548,6 +572,11 @@ namespace MadMod
             if (!MyAPIGateway.Session.IsServer || _droneStates.Count == 0)
                 return;
             _tickCounter++;
+            if (_tickCounter % 120 == 0)
+            {
+                BroadcastFleetSyncToAllClients();
+                OnFleetStateUpdated?.Invoke();
+            }
             bool checkCombat = (_tickCounter % 60 == 0);
             var toRemove = new List<long>();
             foreach (var kvp in _droneStates)
@@ -1521,6 +1550,91 @@ namespace MadMod
             catch (Exception ex)
             {
                 MyLog.Default.WriteLine($"[MadMod] Failed to load {DroneSaveFileName}: {ex}");
+            }
+        }
+
+        private void SampleGridTelemetry(IMyCubeGrid grid, out float speed, out float powerPct, out float h2Pct, out float integrityPct)
+        {
+            // Resolve physics from grid or its root physical parent (handles subgrids where grid.Physics is null)
+            var phys = grid.Physics ?? grid.GetTopMostParent()?.Physics;
+            speed = phys != null ? phys.LinearVelocity.Length() : 0f;
+
+            float totalStored = 0f, totalMax = 0f;
+            double h2RatioSum = 0.0;
+            int h2TankCount = 0;
+            int totalBlocks = 0, functionalBlocks = 0;
+
+            var blocks = new List<IMySlimBlock>();
+            grid.GetBlocks(blocks);
+
+            foreach (var slim in blocks)
+            {
+                totalBlocks++;
+                if (slim.FatBlock == null || slim.FatBlock.IsFunctional)
+                    functionalBlocks++;
+
+                var battery = slim.FatBlock as IMyBatteryBlock;
+                if (battery != null && battery.IsFunctional)
+                {
+                    totalStored += battery.CurrentStoredPower;
+                    totalMax += battery.MaxStoredPower;
+                    continue;
+                }
+
+                var gasTank = slim.FatBlock as IMyGasTank;
+                if (gasTank != null && gasTank.IsFunctional && gasTank.BlockDefinition.SubtypeName.IndexOf("Hydrogen", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    h2RatioSum += gasTank.FilledRatio;
+                    h2TankCount++;
+                }
+            }
+
+            powerPct = totalMax > 0f ? (totalStored / totalMax) * 100f : 100f;
+            h2Pct = h2TankCount > 0 ? (float)((h2RatioSum / h2TankCount) * 100.0) : -1f;
+            integrityPct = totalBlocks > 0 ? ((float)functionalBlocks / totalBlocks) * 100f : 100f;
+        }
+
+        public DroneState GetDroneState(long gridId)
+        {
+            DroneState s;
+            return _droneStates.TryGetValue(gridId, out s) ? s : null;
+        }
+
+        public void GetFleetSummaryForLeader(long leaderGridId, out int totalDrones, out int activeCount, out int combatCount, out float lowestPowerPct, out float lowestHullPct)
+        {
+            totalDrones = 0;
+            activeCount = 0;
+            combatCount = 0;
+            lowestPowerPct = 100f;
+            lowestHullPct = 100f;
+
+            bool isServer = MyAPIGateway.Session != null && MyAPIGateway.Session.IsServer;
+
+            foreach (var kvp in _droneStates)
+            {
+                var s = kvp.Value;
+                if (s.LeaderGridId != leaderGridId) continue;
+
+                totalDrones++;
+                if (s.IsInCombatOverride) combatCount++;
+                if (s.CurrentOrder != DroneOrderType.None || s.IsInCombatOverride) activeCount++;
+
+                float pwr = s.SyncedPowerPercent;
+                float hull = s.SyncedIntegrityPercent;
+                if (isServer)
+                {
+                    IMyEntity ent;
+                    if (MyAPIGateway.Entities.TryGetEntityById(s.DroneGridId, out ent) && !ent.MarkedForClose)
+                    {
+                        var g = ent as IMyCubeGrid;
+                        float spd, h2;
+                        if (g != null)
+                            SampleGridTelemetry(g, out spd, out pwr, out h2, out hull);
+                    }
+                }
+
+                if (pwr < lowestPowerPct) lowestPowerPct = pwr;
+                if (hull < lowestHullPct) lowestHullPct = hull;
             }
         }
     }

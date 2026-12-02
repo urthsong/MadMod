@@ -186,11 +186,37 @@ public class CustomMenuTSS : MyTSSCommon
                 Color = new Color(0, 180, 255, 120),
                 Alignment = TextAlignment.LEFT
             });
+            float telemetryBarHeight = 26f;
+            int totalDrones = 0, activeCount = 0, combatCount = 0;
+            float minPwr = 100f, minHull = 100f;
+            DroneFleetController.Instance?.GetFleetSummaryForLeader(_grid.EntityId, out totalDrones, out activeCount, out combatCount, out minPwr, out minHull);
+
+            string summaryText = totalDrones > 0
+                ? $"FLEET: {activeCount}/{totalDrones} ACT | CMBT:{combatCount} | PWR:{minPwr:F0}% | HULL:{minHull:F0}%"
+                : "FLEET: NO ASSIGNED DRONES";
+
+            Color summaryColor = combatCount > 0 ? new Color(255, 90, 90)
+                               : (minPwr < 25f || minHull < 75f) ? new Color(255, 190, 60)
+                               : new Color(120, 220, 180);
+
+            float telemetryY = _viewport.Position.Y + padding * 0.5f + headerHeight + 2f;
+            frame.Add(new MySprite()
+            {
+                Type = SpriteType.TEXT,
+                Data = summaryText,
+                Position = new Vector2(_viewport.Position.X + padding, telemetryY),
+                RotationOrScale = 0.68f,
+                Color = summaryColor,
+                Alignment = TextAlignment.LEFT,
+                FontId = "White"
+            });
 
             if (currentItems.Count == 0) return;
 
             // 2. Calculate how many rows fit below the header
-            float listTopY = _viewport.Position.Y + padding * 0.5f + headerHeight + 4f;
+            //float listTopY = _viewport.Position.Y + padding * 0.5f + headerHeight + 4f;
+            // Shift listTopY down to make room for the telemetry strip:
+            float listTopY = telemetryY + telemetryBarHeight;
             float availableHeight = (_viewport.Position.Y + _viewport.Height - padding) - listTopY;
             int maxVisibleRows = Math.Max(1, (int)(availableHeight / rowHeight));
 
