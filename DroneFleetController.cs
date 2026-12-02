@@ -1,3 +1,4 @@
+using VRage.ModAPI;
 using System;
 using System.Collections.Generic;
 using Sandbox.ModAPI;
@@ -5,7 +6,6 @@ using Sandbox.ModAPI.Interfaces;
 using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.ModAPI;
-using VRage.ModAPI;
 using VRage.Utils;
 using VRageMath;
 
@@ -652,15 +652,23 @@ namespace MadMod
             Vector3D targetPos = leaderEnt.GetPosition() +
                 Vector3D.TransformNormal(state.FormationLocalOffset, leaderMatrix.GetOrientation());
 
+            Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, targetPos);
             Vector3D leaderVel = (Vector3D)leaderEnt.Physics.LinearVelocity;
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetPos);
             double velDiffSq = ((Vector3D)droneGrid.Physics.LinearVelocity - leaderVel).LengthSquared();
 
-            // 1. Always check orientation (automatically releases gyro override once within ~1.5 degrees)
-            AlignGridToTargetOrientation(droneGrid, leaderMatrix);
-            //AlignGridToTargetOrientation(droneGrid, leaderEnt.WorldMatrix);
+            if (distSq > 2500.0)
+            {
+                // Long-range transit (> 50m): face direction of travel
+                FaceDirection(droneGrid, navTarget - droneGrid.GetPosition());
+            }
+            else
+            {
+                // Within 50m of formation slot: match leader's exact orientation
+                AlignGridToTargetOrientation(droneGrid, leaderMatrix);
+            }
 
-            // 2. Positional drift tolerance: if within 5m of formation point and velocity-matched, let vanilla dampeners hold
+            // Positional drift tolerance: if within 5m of formation point and velocity-matched, let vanilla dampeners hold
             if (distSq <= 25.0 && velDiffSq <= 0.25)
             {
                 ReleaseThrusterOverrides(droneGrid);
@@ -668,9 +676,8 @@ namespace MadMod
                 return;
             }
 
-            // 3. Fly to formation slot & match leader velocity
             SetGridDampeners(droneGrid, true);
-            FlyGridToTarget(droneGrid, targetPos, leaderVel, maxSpeed: 100.0);
+            FlyGridToTarget(droneGrid, navTarget, leaderVel, maxSpeed: 100.0);
         }
 
         private void UpdateSpaceCoastPhysics(IMyCubeGrid droneGrid, DroneState state)
@@ -766,7 +773,8 @@ namespace MadMod
             else if (distSq <= 90000.0)  // Within 300m: approach zone
                 approachMaxSpeed = 15.0;
 
-            FlyGridToTarget(droneGrid, homeSlot, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.0);
+            Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, homeSlot);
+            FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.0);
 
             // Only steer nose toward target while > 25m out so small overshoot near the point doesn't spin the ship
             if (distSq > 625.0)
@@ -774,34 +782,6 @@ namespace MadMod
             else
                 ReleaseGyroOverrides(droneGrid);
         }
-
-        /*        private void UpdateReturnHomePhysics(IMyCubeGrid droneGrid, DroneState state)
-                {
-                    Vector3D homeSlot = GetDroneHomeTarget(state);
-                    double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), homeSlot);
-
-                    // Arrived within 15m of its assigned home standoff slot and nearly stopped (< 0.5 m/s)
-                    if (distSq <= 225.0 && droneGrid.Physics.LinearVelocity.LengthSquared() <= 0.25f)
-                    {
-                        ReleaseAllFlightOverrides(droneGrid);
-                        SetGridDampeners(droneGrid, true);
-                        state.CurrentOrder = DroneOrderType.None;
-                        SaveDroneStatesToWorldStorage();
-                        BroadcastFleetSyncToAllClients();
-                        OnFleetStateUpdated?.Invoke();
-                        return;
-                    }
-
-                    // Staged speed cap to prevent collisions on final approach
-                    double approachMaxSpeed = 50.0;
-                    if (distSq <= 5625.0)        // Within 75m: final terminal creep
-                        approachMaxSpeed = 5.0;
-                    else if (distSq <= 90000.0)  // Within 300m: approach zone
-                        approachMaxSpeed = 15.0;
-
-                    FlyGridToTarget(droneGrid, homeSlot, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.0);
-                    FaceDirection(droneGrid, homeSlot - droneGrid.GetPosition());
-                }*/
 
         private void UpdatePatrolPhysics(IMyCubeGrid droneGrid, DroneState state)
         {
@@ -830,9 +810,143 @@ namespace MadMod
             else if (distSq <= 62500.0)  // Within 250m
                 patrolMaxSpeed = 20.0;
 
-            FlyGridToTarget(droneGrid, targetWp, Vector3D.Zero, maxSpeed: patrolMaxSpeed, brakingDecel: 5.0);
+            Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, targetWp);
+            FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: patrolMaxSpeed, brakingDecel: 5.0);
             FaceDirection(droneGrid, targetWp - droneGrid.GetPosition());
         }
+
+        private Vector3D GetEffectiveNavigationTarget(IMyCubeGrid grid, DroneState state, Vector3D originalTargetPos)
+        {
+            if (grid?.Physics == null)
+                return originalTargetPos;
+
+            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
+            double speed = vel.Length();
+
+            if (speed < 2.5)
+            {
+                state.CachedAvoidanceOffset = Vector3D.Zero;
+                return originalTargetPos;
+            }
+
+            var settings = GridCommsNetworkManager.Settings;
+            double clearance = (settings != null && settings.ObstacleClearanceMeters >= 10.0)
+                ? settings.ObstacleClearanceMeters
+                : 160.0;
+
+            // Stagger scans across 10 ticks (~6x/sec) per ship
+            bool isScanTick = ((_tickCounter + (int)(Math.Abs(grid.EntityId) % 10)) % 10) == 0;
+
+            if (isScanTick)
+            {
+                Vector3D avoidDir = ComputeObstacleAvoidanceDirection(grid, state, vel, speed, clearance);
+                if (avoidDir != Vector3D.Zero)
+                {
+                    state.CachedAvoidanceOffset = avoidDir;
+                    // Hold evasion arc for ~1.5 seconds (90 ticks) so the entire hull clears the asteroid before cutting back
+                    state.AvoidanceExpireTick = _tickCounter + 90;
+                }
+                else if (_tickCounter >= state.AvoidanceExpireTick)
+                {
+                    state.CachedAvoidanceOffset = Vector3D.Zero;
+                }
+            }
+
+            if (state.CachedAvoidanceOffset != Vector3D.Zero)
+            {
+                double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
+                return grid.GetPosition() + (state.CachedAvoidanceOffset * (shipRadius + clearance));
+            }
+
+            return originalTargetPos;
+        }
+
+        private Vector3D ComputeObstacleAvoidanceDirection(IMyCubeGrid grid, DroneState state, Vector3D vel, double speed, double clearance)
+        {
+            var settings = GridCommsNetworkManager.Settings;
+            double lookAheadSec = (settings != null && settings.ObstacleLookAheadSeconds >= 1.0)
+                ? settings.ObstacleLookAheadSeconds
+                : 8.0;
+            bool avoidGrids = settings != null && settings.AvoidFriendlyGrids;
+
+            double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
+            double lookAhead = MathHelper.Clamp(speed * lookAheadSec, shipRadius + clearance + 120.0, 900.0);
+
+            Vector3D fwdDir = vel / speed;
+            Vector3D upDir = grid.WorldMatrix.Up;
+            Vector3D rightDir = Vector3D.Cross(fwdDir, upDir);
+            if (rightDir.LengthSquared() < 0.01)
+                rightDir = grid.WorldMatrix.Right;
+            else
+                rightDir = Vector3D.Normalize(rightDir);
+
+            // Wider 5-ray cone (~19 degrees) so peripheral rays keep seeing the asteroid while passing its flank
+            Vector3D[] rayDirs = new Vector3D[]
+            {
+        fwdDir,
+        Vector3D.Normalize(fwdDir + rightDir * 0.35),
+        Vector3D.Normalize(fwdDir - rightDir * 0.35),
+        Vector3D.Normalize(fwdDir + upDir * 0.35),
+        Vector3D.Normalize(fwdDir - upDir * 0.35)
+            };
+
+            double closestDistSq = double.MaxValue;
+            IHitInfo closestHit = null;
+
+            foreach (var dir in rayDirs)
+            {
+                Vector3D start = grid.GetPosition() + (dir * (shipRadius + 3.0));
+                Vector3D end = start + (dir * lookAhead);
+
+                IHitInfo hit;
+                if (!MyAPIGateway.Physics.CastRay(start, end, out hit) || hit.HitEntity == null)
+                    continue;
+
+                bool isAsteroid = hit.HitEntity is IMyVoxelBase;
+                bool isGridObstacle = false;
+
+                if (!isAsteroid && avoidGrids)
+                {
+                    var hitGrid = hit.HitEntity.GetTopMostParent() as IMyCubeGrid;
+                    if (hitGrid != null && !hitGrid.MarkedForClose)
+                    {
+                        if (!hitGrid.IsSameConstructAs(grid) && hitGrid.EntityId != state.LeaderGridId)
+                            isGridObstacle = true;
+                    }
+                }
+
+                if (isAsteroid || isGridObstacle)
+                {
+                    double dSq = Vector3D.DistanceSquared(start, hit.Position);
+                    if (dSq < closestDistSq)
+                    {
+                        closestDistSq = dSq;
+                        closestHit = hit;
+                    }
+                }
+            }
+
+            if (closestHit == null)
+                return Vector3D.Zero;
+
+            Vector3D normal = closestHit.Normal;
+            if (normal.LengthSquared() < 0.01)
+                normal = upDir;
+
+            Vector3D lateralNormal = normal - (fwdDir * Vector3D.Dot(normal, fwdDir));
+            if (lateralNormal.LengthSquared() < 0.04)
+            {
+                lateralNormal = Vector3D.Normalize(upDir * 0.8 + rightDir * 0.6);
+            }
+            else
+            {
+                lateralNormal = Vector3D.Normalize(lateralNormal);
+            }
+
+            // Blend a forward component so the ship sweeps smoothly past the obstacle instead of cutting back early
+            return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
+        }
+
 
         private void FlyGridToTarget(IMyCubeGrid grid, Vector3D targetPos, Vector3D targetVelocity, double maxSpeed, double brakingDecel = 8.0)
         {

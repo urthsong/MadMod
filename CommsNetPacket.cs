@@ -190,14 +190,13 @@ namespace MadMod
             MyAPIGateway.Utilities.ShowMessage("MadMod Commands", "");
             MyAPIGateway.Utilities.ShowMessage("  /madmod show", "View active settings in a popup window.");
             MyAPIGateway.Utilities.ShowMessage("  /madmod reload", "Reload MadModConfig.xml from World Storage (Admin).");
+            MyAPIGateway.Utilities.ShowMessage("  /madmod reset", "Reset settings to defaults and save to XML (Admin).");
             MyAPIGateway.Utilities.ShowMessage("  /madmod set <prop> <val>", "Update a setting, save to XML, and sync (Admin).");
-            MyAPIGateway.Utilities.ShowMessage("Valid Properties", "MinTicksBetweenSends, MaxQueueSize, SpeedOfLight, DeliveryRadius, ThrustMultiplier");
+            MyAPIGateway.Utilities.ShowMessage("Valid Properties", "MinTicksBetweenSends, MaxQueueSize, SpeedOfLight, DeliveryRadius, ThrustMultiplier, StandoffRadius, AvoidFriendly, LookAhead, Clearance");
         }
-
 
         private void ShowActiveConfigPopup()
         {
-            // Optional: restrict viewing to Admins or Space Masters
             if (MyAPIGateway.Session.PromoteLevel < MyPromoteLevel.Admin)
             {
                 MyAPIGateway.Utilities.ShowMessage("MadMod", "You must be an Admin to view the active config.");
@@ -210,8 +209,12 @@ namespace MadMod
                 $"Max Queue Size: {s.MaxQueueSize}\n" +
                 $"Speed of Light (m/tick): {s.SpeedOfLightMetersPerTick:N1}\n" +
                 $"Client Delivery Radius (m): {s.ClientDeliveryRadiusMeters:N1}\n" +
-                $"Thrust Multiplier: {s.ThrustMultiplier:F2}x\n\n" +
-                $"Edit MadModConfig.xml in World Storage and run '/madmod reload' to apply changes.";
+                $"Thrust Multiplier: {s.ThrustMultiplier:F2}x\n" +
+                $"Parking Standoff Radius (m): {s.ParkingStandoffRadiusMeters:N1}\n" +
+                $"Avoid Friendly Grids: {s.AvoidFriendlyGrids}\n" +
+                $"Obstacle Look-Ahead (s): {s.ObstacleLookAheadSeconds:F1}\n" +
+                $"Obstacle Clearance (m): {s.ObstacleClearanceMeters:N1}\n\n" +
+                $"Edit MadModConfig.xml in World Storage or use '/madmod set <prop> <val>' to update.";
 
             MyAPIGateway.Utilities.ShowMissionScreen(
                 screenTitle: "MadMod Configuration",
@@ -222,6 +225,8 @@ namespace MadMod
                 okButtonCaption: "Close"
             );
         }
+
+
 
         /// <summary>
         /// Called on a client (e.g., from a Terminal Control button) to request a transmission.
@@ -487,6 +492,7 @@ namespace MadMod
                     break;
 
                 case "parkingstandoffradiusmeters":
+
                 case "standoffradius":
                     double standoff;
                     if (double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out standoff) && standoff >= 10.0)
@@ -496,8 +502,37 @@ namespace MadMod
                     }
                     break;
 
+                case "avoidfriendlygrids":
+                case "avoidfriendly":
+                    bool avoidGrids;
+                    if (bool.TryParse(rawVal, out avoidGrids))
+                    {
+                        Settings.AvoidFriendlyGrids = avoidGrids;
+                        updated = true;
+                    }
+                    break;
+
+                case "obstaclelookaheadseconds":
+                case "lookahead":
+                    double lookAheadSec;
+                    if (double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out lookAheadSec) && lookAheadSec >= 1.0)
+                    {
+                        Settings.ObstacleLookAheadSeconds = lookAheadSec;
+                        updated = true;
+                    }
+                    break;
+
+                case "obstacleclearancemeters":
+                case "clearance":
+                    double clearanceMeters;
+                    if (double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out clearanceMeters) && clearanceMeters >= 10.0)
+                    {
+                        Settings.ObstacleClearanceMeters = clearanceMeters;
+                        updated = true;
+                    }
+                    break;
                 default:
-                    SendChatToPlayer(requesterSteamId, $"Unknown setting '{parts[0]}'. Valid: MinTicksBetweenSends, MaxQueueSize, SpeedOfLight, DeliveryRadius, ThrustMultiplier");
+                    SendChatToPlayer(requesterSteamId, $"Unknown setting '{parts[0]}'. Valid: MinTicksBetweenSends, MaxQueueSize, SpeedOfLight, DeliveryRadius, ThrustMultiplier, StandoffRadius, AvoidFriendly, LookAhead, Clearance");
                     return;
             }
 

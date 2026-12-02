@@ -22,5 +22,14 @@ namespace MadMod
 
         [ProtoMember(6)]
         public double ParkingStandoffRadiusMeters = 80.0;
+
+        [ProtoMember(7)]
+        public bool AvoidFriendlyGrids = true;
+
+        [ProtoMember(8)]
+        public double ObstacleLookAheadSeconds = 8.0;
+
+        [ProtoMember(9)]
+        public double ObstacleClearanceMeters = 180.0;
     }
 }
