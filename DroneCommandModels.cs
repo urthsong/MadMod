@@ -1,5 +1,5 @@
-using System.Collections.Generic;
 using System.Xml.Serialization;
+using System.Collections.Generic;
 using ProtoBuf;
 using VRageMath;
 
@@ -100,6 +100,13 @@ namespace MadMod
         // Combat Override Auto-Resume tracking
         public bool IsInCombatOverride;
         public DroneOrderType PreCombatOrder;
+
+        // Runtime staggered obstacle avoidance cache (not saved to XML)
+        [XmlIgnore]
+        public Vector3D CachedAvoidanceOffset;
+
+        [XmlIgnore]
+        public int AvoidanceExpireTick;
     }
 
     [XmlRoot("MadModDroneFleet")]
