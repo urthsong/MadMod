@@ -6,19 +6,19 @@ namespace MadMod
     public class MadModSettings
     {
         [ProtoMember(1)]
-        public int MinTicksBetweenSends = 15; // Replaces const MinTicksBetweenSends
+        public int MinTicksBetweenSends = 15;
 
         [ProtoMember(2)]
-        public int MaxQueueSize = 500; // Replaces const MaxQueueSize
+        public int MaxQueueSize = 500;
 
         [ProtoMember(3)]
-        public double SpeedOfLightMetersPerTick = 5000000.0; // Replaces const SpeedOfLightMetersPerTick
+        public double SpeedOfLightMetersPerTick = 5000000.0;
 
         [ProtoMember(4)]
-        public double ClientDeliveryRadiusMeters = 500.0; // Replaces 250000.0 (500^2) in BroadcastDeliveryToGridClients
+        public double ClientDeliveryRadiusMeters = 500.0;
 
         [ProtoMember(5)]
-        public float ThrustMultiplier = 1.0f; // For your ship control logic
+        public float ThrustMultiplier = 1.0f;
 
         [ProtoMember(6)]
         public double ParkingStandoffRadiusMeters = 80.0;

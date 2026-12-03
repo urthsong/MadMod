@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using MadMod;
 using Sandbox.Game.GameSystems.TextSurfaceScripts;
 using Sandbox.ModAPI;
-using VRage.Game;
 using VRage.Game.GUI.TextPanel;
 using VRage.Game.ModAPI;
-using VRage.ModAPI;
 using VRage.Utils;
 using VRageMath;
 
@@ -41,6 +39,7 @@ public class CustomMenuTSS : MyTSSCommon
         MenuCommandBus.OnCommandReceived += HandleMenuCommand;
         GridCommsNetworkManager.OnClientPacketDelivered += OnPacketReceived;
         DroneFleetController.OnFleetStateUpdated += OnFleetUpdated;
+        LidarNavSession.OnNavStateUpdated += OnFleetUpdated;
 
         if (_grid != null)
         {
@@ -48,7 +47,6 @@ public class CustomMenuTSS : MyTSSCommon
             _grid.OnBlockRemoved += OnGridChanged;
         }
 
-        // Populates the root menu tree
         _rootMenu = MenuDefinition.BuildMenuTreeForGrid(_grid);
     }
 
@@ -59,7 +57,6 @@ public class CustomMenuTSS : MyTSSCommon
 
     private void OnPacketReceived(CommsNetPacket packet)
     {
-        // Ensure this TSS belongs to a block on the grid that received the transmission
         if (m_block == null || m_block.Closed || m_block.CubeGrid.EntityId != packet.TargetGridId)
             return;
 
@@ -93,6 +90,7 @@ public class CustomMenuTSS : MyTSSCommon
         MenuCommandBus.OnCommandReceived -= HandleMenuCommand;
         GridCommsNetworkManager.OnClientPacketDelivered -= OnPacketReceived;
         DroneFleetController.OnFleetStateUpdated -= OnFleetUpdated;
+        LidarNavSession.OnNavStateUpdated -= OnFleetUpdated;
 
         if (_grid != null)
         {

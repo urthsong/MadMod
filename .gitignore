@@ -2,4 +2,5 @@ Content/
 bin/
 obj/
 .vscode/
+.gem/
 MadMod.mdk.local.ini

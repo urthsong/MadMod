@@ -4,16 +4,13 @@ using VRageMath;
 
 public class MenuNavigationState
 {
-    // Stores the path of sub-menu indices from root (e.g., empty = root, [0] = first sub-menu)
     public List<int> MenuPath = new List<int>();
     public int SelectedIndex = 0;
 
-    // Resolves the currently visible list of items (including an automatic "< BACK" entry)
     public List<MenuItem> GetCurrentItems(MenuItem root, out string currentTitle)
     {
         MenuItem currentFolder = root;
 
-        // Walk down the saved path; if a sub-menu vanished on refresh, reset cleanly to root
         for (int i = 0; i < MenuPath.Count; i++)
         {
             int branchIdx = MenuPath[i];
@@ -32,7 +29,6 @@ public class MenuNavigationState
         currentTitle = currentFolder.Label;
         var visibleList = new List<MenuItem>();
 
-        // If we are inside a sub-menu, automatically insert a "< BACK" item at index 0
         if (MenuPath.Count > 0)
         {
             visibleList.Add(new MenuItem("< BACK", () =>
@@ -77,19 +73,16 @@ public class MenuNavigationState
 
                 if (MenuPath.Count > 0 && SelectedIndex == 0)
                 {
-                    // Clicked "< BACK" -> pops one level up on both client and server
                     chosen.OnSelect?.Invoke();
                 }
                 else if (chosen.IsSubMenu)
                 {
-                    // Adjust index if "< BACK" occupies slot 0
                     int realChildIndex = (MenuPath.Count > 0) ? SelectedIndex - 1 : SelectedIndex;
                     MenuPath.Add(realChildIndex);
                     SelectedIndex = 0;
                 }
                 else if (executeBlockAction)
                 {
-                    // Leaf action item -> only run on the server!
                     chosen.OnSelect?.Invoke();
                 }
                 break;

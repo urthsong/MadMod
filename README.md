@@ -5,10 +5,11 @@ Space Engineers Game Programming Modification
 
 **To clone project: git clone https://github.com/urthsong/MadMod**
 
-Use chat command */madmod help* for quick summary of commands.
-Use */madmod show* for value of configuration properties.
+Use chat command ***/madmod help*** for quick summary of commands.
+Use ***/madmod show*** for value of configuration properties.
 
 **Key Features of this mod**
+- Supports single player and multi-player.
 - Allows a ship to follow another ship with or without a player.
 - Fleet management.
 - Basic collision detection and avoidance.
