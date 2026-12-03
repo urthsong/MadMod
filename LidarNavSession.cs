@@ -16,9 +16,9 @@ namespace MadMod
     {
         public static LidarNavSession Instance { get; private set; }
         private const ushort NavChannelId = 49283;
-
+        private const string PlayerShipSaveFileName = "MadModPlayerShipSettings.xml";
+        private readonly Dictionary<long, double> _playerShipStandoffs = new Dictionary<long, double>();
         public static event Action OnNavStateUpdated;
-
         private readonly Dictionary<long, GridNavState> _navStates = new Dictionary<long, GridNavState>();
         private int _tickCounter;
 
@@ -27,10 +27,23 @@ namespace MadMod
             Instance = this;
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(NavChannelId, OnNavMessageReceived);
             MyAPIGateway.Utilities.MessageEntered += OnChatMessageEntered;
+            LoadPlayerShipSettingsFromLocalStorage();
         }
 
         public override void BeforeStart()
         {
+            // Push any saved per-ship standoff overrides from player's local storage to the server
+            foreach (var kvp in _playerShipStandoffs)
+            {
+                var st = GetOrCreateNavState(kvp.Key);
+                st.StandoffOverrideMeters = kvp.Value;
+                SendNavCommand(new NavCommandPacket
+                {
+                    Command = NavCommandType.SetGridStandoffOverride,
+                    GridEntityId = kvp.Key,
+                    StandoffOverrideMeters = kvp.Value
+                });
+            }
             if (!MyAPIGateway.Session.IsServer)
             {
                 SendNavCommand(new NavCommandPacket { Command = NavCommandType.RequestNavSync });
@@ -76,36 +89,61 @@ namespace MadMod
         {
             if (string.IsNullOrWhiteSpace(messageText)) return;
             string trimmed = messageText.Trim();
-            if (!trimmed.StartsWith("/madmod dest ", StringComparison.OrdinalIgnoreCase))
+            sendToOthers = false;
+
+            bool isStandoffCmd = trimmed.StartsWith("/madmod shipstandoff ", StringComparison.OrdinalIgnoreCase);
+            bool isDestCmd = trimmed.StartsWith("/madmod dest ", StringComparison.OrdinalIgnoreCase);
+            if (!isStandoffCmd && !isDestCmd)
                 return;
 
-            sendToOthers = false;
             var controlledBlock = MyAPIGateway.Session?.ControlledObject as IMyTerminalBlock;
             var grid = controlledBlock?.CubeGrid;
             if (grid == null)
             {
-                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "You must be seated in a ship to set a destination.");
+                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "You must be seated in a ship to set its standoff.");
                 return;
             }
 
-            string rawArgs = trimmed.Substring("/madmod dest ".Length).Trim();
-            Vector3D coords;
-            string label;
+            if (trimmed.StartsWith("/madmod shipstandoff ", StringComparison.OrdinalIgnoreCase))
+            {
 
-            if (TryParseGpsOrCoords(rawArgs, out coords, out label))
-            {
-                SendNavCommand(new NavCommandPacket
+                string arg = trimmed.Substring("/madmod shipstandoff ".Length).Trim();
+                double meters;
+                if (arg.Equals("default", StringComparison.OrdinalIgnoreCase) || arg.Equals("clear", StringComparison.OrdinalIgnoreCase))
                 {
-                    Command = NavCommandType.SetMyDestinCoords,
-                    GridEntityId = grid.EntityId,
-                    TargetCoords = coords,
-                    TargetLabel = label
-                });
-                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", $"Destination set: {label} ({coords.X:F0}, {coords.Y:F0}, {coords.Z:F0})");
+                    SetPlayerShipStandoffOverride(grid.EntityId, 0.0);
+                    MyAPIGateway.Utilities.ShowMessage("MadMod Nav", $"Cleared ship standoff override for {grid.DisplayName} (using World Default).");
+                }
+                else if (double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out meters) && meters >= 10.0)
+                {
+                    SetPlayerShipStandoffOverride(grid.EntityId, meters);
+                    MyAPIGateway.Utilities.ShowMessage("MadMod Nav", $"Saved {meters:F0} m standoff for {grid.DisplayName} in Player Storage.");
+                }
+                else
+                {
+                    MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Usage: /madmod shipstandoff <meters>  OR  /madmod shipstandoff default");
+                }
             }
-            else
+            else if (trimmed.StartsWith("/madmod dest ", StringComparison.OrdinalIgnoreCase))
             {
-                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Usage: /madmod dest GPS:Name:X:Y:Z:#Color:  OR  /madmod dest X Y Z");
+                string rawArgs = trimmed.Substring("/madmod dest ".Length).Trim();
+                Vector3D coords;
+                string label;
+                if (TryParseGpsOrCoords(rawArgs, out coords, out label))
+                {
+                    SendNavCommand(new NavCommandPacket
+                    {
+                        Command = NavCommandType.SetMyDestinCoords,
+                        GridEntityId = grid.EntityId,
+                        TargetCoords = coords,
+                        TargetLabel = label
+                    });
+                    MyAPIGateway.Utilities.ShowMessage("MadMod Nav", $"Destination set: {label} ({coords.X:F0}, {coords.Y:F0}, {coords.Z:F0})");
+                }
+                else
+                {
+                    MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Usage: /madmod dest GPS:Name:X:Y:Z:#Color:  OR  /madmod dest X Y Z");
+                }
             }
         }
 
@@ -180,6 +218,7 @@ namespace MadMod
                             st.MyDestination = e.MyDestination;
                             st.MyDestinationLabel = e.MyDestinationLabel;
                             st.IsSelfMoving = e.IsSelfMoving;
+                            st.StandoffOverrideMeters = e.StandoffOverrideMeters;
                         }
                     }
                     OnNavStateUpdated?.Invoke();
@@ -207,7 +246,8 @@ namespace MadMod
                     HasMyDestination = s.HasMyDestination,
                     MyDestination = s.MyDestination,
                     MyDestinationLabel = s.MyDestinationLabel,
-                    IsSelfMoving = s.IsSelfMoving
+                    IsSelfMoving = s.IsSelfMoving,
+                    StandoffOverrideMeters = s.StandoffOverrideMeters
                 });
             }
 
@@ -342,6 +382,10 @@ namespace MadMod
                         ReleaseSelfShipOverrides(grid);
                     }
                     break;
+                case NavCommandType.SetGridStandoffOverride:
+                    state.StandoffOverrideMeters = cmd.StandoffOverrideMeters > 0.0 ? cmd.StandoffOverrideMeters : 0.0;
+                    break;
+
             }
             BroadcastNavSync();
         }
@@ -450,12 +494,9 @@ namespace MadMod
             }
 
             Vector3D target = state.MyDestination;
-            double standoff = (GridCommsNetworkManager.Settings != null && GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters >= 10.0)
-                ? GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters
-                : 80.0;
-
-            double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
-            double arrivalRadius = Math.Max(25.0, standoff + shipRadius * 0.5);
+            bool isOverridden;
+            double standoff = GetEffectiveStandoffForGrid(grid.EntityId, out isOverridden);
+            double arrivalRadius = Math.Max(25.0, standoff);
 
             double distSq = Vector3D.DistanceSquared(grid.GetPosition(), target);
             float speedSq = grid.Physics.LinearVelocity.LengthSquared();
@@ -722,6 +763,99 @@ namespace MadMod
         {
             if (steamId == MyAPIGateway.Multiplayer.MyId)
                 MyAPIGateway.Utilities.ShowMessage("MadMod Nav", msg);
+        }
+        public double GetEffectiveStandoffForGrid(long gridId, out bool isOverridden)
+        {
+            GridNavState state;
+            if (_navStates.TryGetValue(gridId, out state) && state.StandoffOverrideMeters > 0.0)
+            {
+                isOverridden = true;
+                return state.StandoffOverrideMeters;
+            }
+
+            isOverridden = false;
+            return (GridCommsNetworkManager.Settings != null && GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters >= 10.0)
+                ? GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters
+                : 80.0;
+        }
+
+        public void SetPlayerShipStandoffOverride(long gridId, double meters)
+        {
+            if (meters <= 0.0)
+            {
+                _playerShipStandoffs.Remove(gridId);
+            }
+            else
+            {
+                _playerShipStandoffs[gridId] = meters;
+            }
+
+            var state = GetOrCreateNavState(gridId);
+            state.StandoffOverrideMeters = meters > 0.0 ? meters : 0.0;
+
+            SavePlayerShipSettingsToLocalStorage();
+
+            SendNavCommand(new NavCommandPacket
+            {
+                Command = NavCommandType.SetGridStandoffOverride,
+                GridEntityId = gridId,
+                StandoffOverrideMeters = state.StandoffOverrideMeters
+            });
+        }
+
+        private void LoadPlayerShipSettingsFromLocalStorage()
+        {
+            try
+            {
+                if (!MyAPIGateway.Utilities.FileExistsInLocalStorage(PlayerShipSaveFileName, typeof(LidarNavSession)))
+                    return;
+
+                using (var reader = MyAPIGateway.Utilities.ReadFileInLocalStorage(PlayerShipSaveFileName, typeof(LidarNavSession)))
+                {
+                    var data = MyAPIGateway.Utilities.SerializeFromXML<PlayerShipSettingsSaveData>(reader.ReadToEnd());
+                    _playerShipStandoffs.Clear();
+                    if (data?.ShipStandoffs != null)
+                    {
+                        foreach (var entry in data.ShipStandoffs)
+                        {
+                            if (entry.GridEntityId != 0 && entry.StandoffMeters > 0.0)
+                            {
+                                _playerShipStandoffs[entry.GridEntityId] = entry.StandoffMeters;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Failed to load {PlayerShipSaveFileName}: {ex}");
+            }
+        }
+
+        private void SavePlayerShipSettingsToLocalStorage()
+        {
+            try
+            {
+                var data = new PlayerShipSettingsSaveData();
+                foreach (var kvp in _playerShipStandoffs)
+                {
+                    data.ShipStandoffs.Add(new PlayerShipStandoffEntry
+                    {
+                        GridEntityId = kvp.Key,
+                        StandoffMeters = kvp.Value
+                    });
+                }
+
+                string xml = MyAPIGateway.Utilities.SerializeToXML(data);
+                using (var writer = MyAPIGateway.Utilities.WriteFileInLocalStorage(PlayerShipSaveFileName, typeof(LidarNavSession)))
+                {
+                    writer.Write(xml);
+                }
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Failed to save {PlayerShipSaveFileName}: {ex}");
+            }
         }
     }
 }

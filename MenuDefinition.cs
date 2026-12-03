@@ -49,6 +49,38 @@ namespace MadMod
                 string activeTag = navState.IsSelfMoving ? " [ACTIVE]" : "";
                 moveLabel = $"Move ({navState.MyDestination.X:F0}, {navState.MyDestination.Y:F0}, {navState.MyDestination.Z:F0}){activeTag}";
             }
+            // Inside BuildMenuTreeForGrid, right before building navSubMenu:
+            bool hasStandoffOverride = false;
+            double activeStandoff = LidarNavSession.Instance != null
+                ? LidarNavSession.Instance.GetEffectiveStandoffForGrid(grid.EntityId, out hasStandoffOverride)
+                : 80.0;
+
+            string standoffMenuLabel = hasStandoffOverride
+                ? $"Ship Standoff ({activeStandoff:F0} m [SHIP])"
+                : $"Ship Standoff ({activeStandoff:F0} m [WORLD])";
+
+            var standoffPresets = new[] { 50.0, 80.0, 120.0, 160.0, 200.0, 300.0 };
+            var standoffSubMenu = new List<MenuItem>()
+{
+    new MenuItem(hasStandoffOverride ? "Use World Default" : "Use World Default [ACTIVE]", () =>
+    {
+        LidarNavSession.Instance?.SetPlayerShipStandoffOverride(grid.EntityId, 0.0);
+    })
+};
+            foreach (double val in standoffPresets)
+            {
+                double captured = val;
+                string tag = (hasStandoffOverride && Math.Abs(activeStandoff - captured) < 0.5) ? " [ACTIVE]" : "";
+                standoffSubMenu.Add(new MenuItem($"{captured:F0} m{tag}", () =>
+                {
+                    LidarNavSession.Instance?.SetPlayerShipStandoffOverride(grid.EntityId, captured);
+                }));
+            }
+
+            standoffSubMenu.Add(new MenuItem("Custom: '/madmod shipstandoff <m>'", () =>
+            {
+                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Type '/madmod shipstandoff 175' in chat to save any custom standoff for this ship.");
+            }));
 
             var navSubMenu = new List<MenuItem>()
             {
@@ -57,6 +89,7 @@ namespace MadMod
                 new MenuItem("Toggle Flight Mode", DoNothing),
                 new MenuItem("Set Target", BuildSetMyDestinSubMenu(grid, navState)),
                 new MenuItem(moveLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleSelfMove)),
+                new MenuItem(standoffMenuLabel, standoffSubMenu),
             };
             rootItems.Add(new MenuItem("Nav", navSubMenu));
 
