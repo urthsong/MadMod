@@ -1,3 +1,4 @@
+using System.Xml.Serialization;
 using System.Collections.Generic;
 using ProtoBuf;
 using VRageMath;
@@ -16,7 +17,8 @@ namespace MadMod
         SetMyDestinCoords = 8,
         ClearMyDestin = 9,
         ToggleSelfMove = 10,
-        RequestNavSync = 11
+        RequestNavSync = 11,
+        SetGridStandoffOverride = 12
     }
 
     [ProtoContract]
@@ -39,6 +41,9 @@ namespace MadMod
 
         [ProtoMember(6)]
         public string TargetLabel;
+
+        [ProtoMember(7)]
+        public double StandoffOverrideMeters;
     }
 
     [ProtoContract]
@@ -101,6 +106,9 @@ namespace MadMod
 
         [ProtoMember(9)]
         public bool IsSelfMoving;
+
+        [ProtoMember(10)]
+        public double StandoffOverrideMeters;
     }
 
     [ProtoContract]
@@ -123,6 +131,21 @@ namespace MadMod
         public bool IsSelfMoving;
         public Vector3D CachedAvoidanceDir;
         public int AvoidanceExpireTick;
+        public double StandoffOverrideMeters;
     }
+    public class PlayerShipStandoffEntry
+    {
+        public long GridEntityId;
+        public double StandoffMeters;
+    }
+
+    [XmlRoot("MadModPlayerShipSettings")]
+    public class PlayerShipSettingsSaveData
+    {
+        [XmlArray("ShipStandoffs")]
+        [XmlArrayItem("Ship")]
+        public List<PlayerShipStandoffEntry> ShipStandoffs = new List<PlayerShipStandoffEntry>();
+    }
+
 }
 
