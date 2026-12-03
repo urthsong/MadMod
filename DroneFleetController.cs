@@ -121,6 +121,7 @@ namespace MadMod
                 case DroneOrderType.Coast: orderTag = "COAST"; break;
                 case DroneOrderType.ReturnHome: orderTag = "HOME"; break;
                 case DroneOrderType.Patrol: orderTag = "PATROL"; break;
+                case DroneOrderType.MoveToDestination: orderTag = "DEST"; break;
                 default:
                     if (state.LeaderGridId == 0)
                         return isSubLeader ? "[LEAD]" : "";
@@ -481,6 +482,40 @@ namespace MadMod
                         state.CurrentOrder = DroneOrderType.None;
                     }
                     break;
+                case DroneOrderType.MoveToDestination:
+                    if (cmd.HomePosition == Vector3D.Zero) return;
+                    state.TargetDestination = cmd.HomePosition;
+                    state.HasTargetDestination = true;
+                    state.IsInCombatOverride = false;
+                    state.PropulsionEnabled = true;
+                    SetAiBlockState(offensiveBlock, false);
+                    SetAiBlockState(defensiveBlock, false);
+                    SetAiBlockState(moveBlock, false);
+                    SetGridDampeners(droneGrid, true);
+                    state.CurrentOrder = DroneOrderType.MoveToDestination;
+                    break;
+
+                case DroneOrderType.ClearDestination:
+                    state.HasTargetDestination = false;
+                    state.TargetDestination = Vector3D.Zero;
+                    if (state.HasHomePosition)
+                    {
+                        state.IsInCombatOverride = false;
+                        state.PropulsionEnabled = true;
+                        SetAiBlockState(offensiveBlock, false);
+                        SetAiBlockState(defensiveBlock, false);
+                        SetAiBlockState(moveBlock, false);
+                        SetGridDampeners(droneGrid, true);
+                        state.CurrentOrder = DroneOrderType.ReturnHome;
+                    }
+                    else
+                    {
+                        state.CurrentOrder = DroneOrderType.None;
+                        ReleaseAllFlightOverrides(droneGrid);
+                        SetGridDampeners(droneGrid, true);
+                    }
+                    break;
+
             }
             SaveDroneStatesToWorldStorage();
             BroadcastFleetSyncToAllClients();
@@ -598,14 +633,12 @@ namespace MadMod
                     {
                         ReleaseAllFlightOverrides(droneGrid);
                         SetGridDampeners(droneGrid, true);
-                        state.CurrentOrder = DroneOrderType.FollowLeader; //Do this even though no antenna
+                        state.CurrentOrder = DroneOrderType.FollowLeader;
                     }
                     CheckCombatOverrideAndAutoResume(droneGrid, state);
                 }
-                // Yield full control to AI Combat blocks during active engagement
                 if (state.IsInCombatOverride)
                     continue;
-                // Master propulsion lock (Disable Move)
                 if (!state.PropulsionEnabled)
                     continue;
                 switch (state.CurrentOrder)
@@ -624,6 +657,10 @@ namespace MadMod
                         break;
                     case DroneOrderType.Patrol:
                         UpdatePatrolPhysics(droneGrid, state);
+                        break;
+                    case DroneOrderType.MoveToDestination:
+                        if (state.HasTargetDestination)
+                            UpdateMoveToDestinationPhysics(droneGrid, state);
                         break;
                 }
             }
@@ -649,20 +686,42 @@ namespace MadMod
             return fallbackMaxSpeed;
         }
 
-        /*        private double GetDroneSpeedLimit(IMyCubeGrid grid, double fallbackMaxSpeed = 100.0)
-                {
-                    var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
-                    if (gts != null)
-                    {
-                        var remotes = new List<IMyRemoteControl>();
-                        gts.GetBlocksOfType(remotes, r => r.CubeGrid == grid && r.IsFunctional);
-                        if (remotes.Count > 0 && remotes[0].SpeedLimit > 0f)
-                        {
-                            return Math.Min(fallbackMaxSpeed, (double)remotes[0].SpeedLimit);
-                        }
-                    }
-                    return fallbackMaxSpeed;
-                }*/
+        private void UpdateMoveToDestinationPhysics(IMyCubeGrid droneGrid, DroneState state)
+        {
+            // Apply deterministic radial standoff around target so multiple drones don't collide at the exact coordinate
+            double radius = (GridCommsNetworkManager.Settings != null && GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters >= 10.0)
+                ? GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters
+                : 80.0;
+            int slotIndex = (int)(Math.Abs(state.DroneGridId) % 12);
+            double angleRad = slotIndex * (Math.PI * 2.0 / 12.0);
+            Vector3D destSlot = state.TargetDestination + new Vector3D(Math.Cos(angleRad) * radius, 25.0, Math.Sin(angleRad) * radius);
+
+            double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), destSlot);
+            float speedSq = droneGrid.Physics.LinearVelocity.LengthSquared();
+
+            if (distSq <= 400.0 && speedSq <= 2.25f)
+            {
+                ReleaseAllFlightOverrides(droneGrid);
+                SetGridDampeners(droneGrid, true);
+                state.CurrentOrder = DroneOrderType.None;
+                SaveDroneStatesToWorldStorage();
+                BroadcastFleetSyncToAllClients();
+                OnFleetStateUpdated?.Invoke();
+                return;
+            }
+
+            double approachMaxSpeed = 60.0;
+            if (distSq <= 5625.0) approachMaxSpeed = 8.0;
+            else if (distSq <= 90000.0) approachMaxSpeed = 20.0;
+
+            Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, destSlot);
+            FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.5);
+
+            if (distSq > 625.0)
+                FaceDirection(droneGrid, navTarget - droneGrid.GetPosition());
+            else
+                ReleaseGyroOverrides(droneGrid);
+        }
 
 
         private void UpdateFollowLeaderPhysics(IMyCubeGrid droneGrid, DroneState state)
@@ -688,16 +747,13 @@ namespace MadMod
 
             if (distSq > 2500.0)
             {
-                // Long-range transit (> 50m): face direction of travel
                 FaceDirection(droneGrid, navTarget - droneGrid.GetPosition());
             }
             else
             {
-                // Within 50m of formation slot: match leader's exact orientation
                 AlignGridToTargetOrientation(droneGrid, leaderMatrix);
             }
 
-            // Positional drift tolerance: if within 5m of formation point and velocity-matched, let vanilla dampeners hold
             if (distSq <= 25.0 && velDiffSq <= 0.25)
             {
                 ReleaseThrusterOverrides(droneGrid);
@@ -711,7 +767,6 @@ namespace MadMod
 
         private void UpdateSpaceCoastPhysics(IMyCubeGrid droneGrid, DroneState state)
         {
-            // Safety fallback if entering gravity
             if (droneGrid.Physics.Gravity.LengthSquared() > 0.01f)
             {
                 state.CurrentOrder = DroneOrderType.FollowLeader;
@@ -730,41 +785,33 @@ namespace MadMod
             Vector3D leaderVel = (Vector3D)leaderEnt.Physics.LinearVelocity;
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetPos);
             double velDiffSq = ((Vector3D)droneGrid.Physics.LinearVelocity - leaderVel).LengthSquared();
-            // Once within 15m of slot and within 1.0 m/s of leader velocity, cut all thrust & dampeners
             if (distSq <= 225.0 && velDiffSq <= 1.0)
             {
                 ReleaseThrusterOverrides(droneGrid);
                 SetGridDampeners(droneGrid, false);
                 AlignGridToTargetOrientation(droneGrid, leaderMatrix);
-                //AlignGridToTargetOrientation(droneGrid, leaderEnt.WorldMatrix);
             }
             else
             {
-                // Briefly use thrusters to match slot & velocity, then return to zero-thrust drift
                 SetGridDampeners(droneGrid, true);
                 FlyGridToTarget(droneGrid, targetPos, leaderVel, maxSpeed: 100.0);
                 AlignGridToTargetOrientation(droneGrid, leaderMatrix);
-                //AlignGridToTargetOrientation(droneGrid, leaderEnt.WorldMatrix);
             }
         }
 
         private Vector3D GetDroneHomeTarget(DroneState state)
         {
-            // 1. If the drone already has a saved formation offset, park it at that relative offset above/around Home
             if (state.HasFormationOffset && state.FormationLocalOffset.LengthSquared() >= 900.0)
             {
                 return state.HomePosition + state.FormationLocalOffset;
             }
 
-            // 2. Otherwise use configurable ParkingStandoffRadiusMeters from MadModConfig.xml
             double radius = 80.0;
             if (GridCommsNetworkManager.Settings != null && GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters >= 10.0)
             {
                 radius = GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters;
             }
 
-            // 3. Otherwise, assign a deterministic parking slot in a horizontal ring (radius 80m, 45m above Home)
-            // based on DroneGridId so multiple drones never collide at the center coordinate
             int slotIndex = (int)(Math.Abs(state.DroneGridId) % 12);
             double angleRad = slotIndex * (Math.PI * 2.0 / 12.0);
 
@@ -783,7 +830,6 @@ namespace MadMod
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), homeSlot);
             float speedSq = droneGrid.Physics.LinearVelocity.LengthSquared();
 
-            // Arrived within 20m of home standoff slot and slowed below 1.5 m/s -> let vanilla dampeners halt completely
             if (distSq <= 400.0 && speedSq <= 2.25f)
             {
                 ReleaseAllFlightOverrides(droneGrid);
@@ -795,17 +841,15 @@ namespace MadMod
                 return;
             }
 
-            // Staged speed cap to prevent collisions on final approach
             double approachMaxSpeed = 50.0;
-            if (distSq <= 5625.0)        // Within 75m: final terminal creep
+            if (distSq <= 5625.0)
                 approachMaxSpeed = 5.0;
-            else if (distSq <= 90000.0)  // Within 300m: approach zone
+            else if (distSq <= 90000.0)
                 approachMaxSpeed = 15.0;
 
             Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, homeSlot);
             FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.0);
 
-            // Only steer nose toward target while > 25m out so small overshoot near the point doesn't spin the ship
             if (distSq > 625.0)
                 FaceDirection(droneGrid, homeSlot - droneGrid.GetPosition());
             else
@@ -824,7 +868,6 @@ namespace MadMod
             Vector3D targetWp = waypoints[idx];
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetWp);
 
-            // Advance to next waypoint once within 35m and slowed below 10 m/s so turns are smooth
             if (distSq <= 1225.0 && droneGrid.Physics.LinearVelocity.LengthSquared() <= 100.0f)
             {
                 state.PatrolWaypointIndex = (idx + 1) % waypoints.Count;
@@ -832,11 +875,10 @@ namespace MadMod
                 distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetWp);
             }
 
-            // Staged speed cap for patrol waypoints
             double patrolMaxSpeed = 50.0;
-            if (distSq <= 5625.0)        // Within 75m
+            if (distSq <= 5625.0)
                 patrolMaxSpeed = 8.0;
-            else if (distSq <= 62500.0)  // Within 250m
+            else if (distSq <= 62500.0)
                 patrolMaxSpeed = 20.0;
 
             Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, targetWp);
@@ -872,7 +914,6 @@ namespace MadMod
                 if (avoidDir != Vector3D.Zero)
                 {
                     state.CachedAvoidanceOffset = avoidDir;
-                    // Hold evasion arc for ~1.5 seconds (90 ticks) so the entire hull clears the asteroid before cutting back
                     state.AvoidanceExpireTick = _tickCounter + 90;
                 }
                 else if (_tickCounter >= state.AvoidanceExpireTick)
@@ -909,7 +950,6 @@ namespace MadMod
             else
                 rightDir = Vector3D.Normalize(rightDir);
 
-            // Wider 5-ray cone (~19 degrees) so peripheral rays keep seeing the asteroid while passing its flank
             Vector3D[] rayDirs = new Vector3D[]
             {
         fwdDir,
@@ -972,7 +1012,6 @@ namespace MadMod
                 lateralNormal = Vector3D.Normalize(lateralNormal);
             }
 
-            // Blend a forward component so the ship sweeps smoothly past the obstacle instead of cutting back early
             return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
         }
 
@@ -983,13 +1022,11 @@ namespace MadMod
             float mass = grid.Physics.Mass;
             if (mass <= 0f) return;
 
-            // Enforce the drone's Remote Control SpeedLimit as the hard ceiling
             double effectiveMaxSpeed = GetDroneSpeedLimit(grid, maxSpeed);
 
             Vector3D posError = targetPos - grid.GetPosition();
             double distance = posError.Length();
 
-            // Smooth kinematic braking curve: v = sqrt(2 * a * d)
             Vector3D desiredRelVel = Vector3D.Zero;
             if (distance > 0.25)
             {
@@ -998,7 +1035,6 @@ namespace MadMod
                 desiredRelVel = (posError / distance) * desiredSpeed;
             }
 
-            // Clamp total desired world speed so formation catch-up never exceeds the Remote Control limit
             Vector3D totalDesiredVel = targetVelocity + desiredRelVel;
             double totalSpeedSq = totalDesiredVel.LengthSquared();
             if (totalSpeedSq > effectiveMaxSpeed * effectiveMaxSpeed)
@@ -1008,7 +1044,6 @@ namespace MadMod
 
             Vector3D velError = totalDesiredVel - (Vector3D)grid.Physics.LinearVelocity;
 
-            // Required world acceleration = PD velocity correction - natural gravity
             Vector3D gravity = (Vector3D)grid.Physics.Gravity;
             Vector3D desiredAccel = (velError * 2.5) - gravity;
             Vector3D requiredWorldForce = desiredAccel * mass;
@@ -1024,14 +1059,12 @@ namespace MadMod
             var thrusters = new List<IMyThrust>();
             var blocks = new List<IMySlimBlock>();
             grid.GetBlocks(blocks, b => b.FatBlock is IMyThrust && b.FatBlock.IsFunctional);
-            // Sum available max effective thrust along each of the 6 grid directions
             double maxRight = 0, maxLeft = 0, maxUp = 0, maxDown = 0, maxBack = 0, maxFwd = 0;
             foreach (var slim in blocks)
             {
                 var t = slim.FatBlock as IMyThrust;
                 if (t == null || !t.Enabled) continue;
                 thrusters.Add(t);
-                // Thrust push direction in grid-local coordinates is opposite the nozzle (Backward)
                 Vector3D pushDir = Base6Directions.GetVector(Base6Directions.GetOppositeDirection(t.Orientation.Forward));
                 double eff = t.MaxEffectiveThrust;
                 if (pushDir.X > 0.5) maxRight += eff;
@@ -1072,76 +1105,6 @@ namespace MadMod
             AlignGridToTargetOrientation(grid, targetMat);
         }
 
-
-        /*private void AlignGridToTargetOrientation(IMyCubeGrid droneGrid, MatrixD targetMatrix)
-        {
-            var blocks = new List<IMySlimBlock>();
-            droneGrid.GetBlocks(blocks, b => b.FatBlock is IMyGyro && b.FatBlock.IsFunctional);
-            if (blocks.Count == 0) return;
-
-            MatrixD shipMatrix = droneGrid.WorldMatrix;
-
-            Vector3D fwdCross = Vector3D.Cross(shipMatrix.Forward, targetMatrix.Forward);
-            double fwdDot = Vector3D.Dot(shipMatrix.Forward, targetMatrix.Forward);
-
-            Vector3D rotAxisWorld;
-            if (fwdDot < -0.999)
-            {
-                rotAxisWorld = shipMatrix.Up * Math.PI;
-            }
-            else
-            {
-                double angle = Math.Acos(MathHelper.Clamp(fwdDot, -1.0, 1.0));
-                rotAxisWorld = fwdCross.LengthSquared() > 1e-12
-                    ? Vector3D.Normalize(fwdCross) * angle
-                    : Vector3D.Zero;
-            }
-
-            if (fwdDot > 0.85)
-            {
-                Vector3D upCross = Vector3D.Cross(shipMatrix.Up, targetMatrix.Up);
-                rotAxisWorld += upCross * 0.8;
-            }
-
-            Vector3D worldAngVel = droneGrid.Physics != null
-                ? (Vector3D)droneGrid.Physics.AngularVelocity
-                : Vector3D.Zero;
-
-            Vector3D desiredWorldAngVel = (rotAxisWorld * 1.5) - (worldAngVel * 1.2);
-
-            bool logThisTick = (_tickCounter % 30 == 0);
-
-            for (int i = 0; i < blocks.Count; i++)
-            {
-                var gyro = blocks[i].FatBlock as IMyGyro;
-                if (gyro == null || !gyro.Enabled) continue;
-
-                MatrixD invGyroRot = MatrixD.Transpose(gyro.WorldMatrix.GetOrientation());
-                Vector3D gyroLocal = Vector3D.TransformNormal(desiredWorldAngVel, invGyroRot);
-                Vector3D gyroAngVel = Vector3D.TransformNormal(worldAngVel, invGyroRot);
-
-                float radToRpm = 9.5493f;
-                float pitch = MathHelper.Clamp((float)(gyroLocal.X * radToRpm), -10f, 10f);
-                float yaw = MathHelper.Clamp((float)(-gyroLocal.Y * radToRpm), -10f, 10f);
-                float roll = MathHelper.Clamp((float)(-gyroLocal.Z * radToRpm), -10f, 10f);
-
-                gyro.GyroOverride = true;
-                gyro.Pitch = pitch;
-                gyro.Yaw = yaw;
-                gyro.Roll = roll;
-
-                if (logThisTick && i == 0)
-                {
-                    string msg = $"[{droneGrid.DisplayName}] Dot:{fwdDot:F2} | " +
-                                 $"AngVel(G):({gyroAngVel.X:F2},{gyroAngVel.Y:F2},{gyroAngVel.Z:F2}) | " +
-                                 $"Cmd(P,Y,R):({pitch:F2},{yaw:F2},{roll:F2}) | " +
-                                 $"Applied(P,Y,R):({gyro.Pitch:F2},{gyro.Yaw:F2},{gyro.Roll:F2})";
-                    MyAPIGateway.Utilities.ShowMessage("GyroDebug", msg);
-                    MyLog.Default.WriteLine($"[MadMod] {msg}");
-                }
-            }
-        }*/
-
         private void AlignGridToTargetOrientation(IMyCubeGrid droneGrid, MatrixD targetMatrix)
         {
             var blocks = new List<IMySlimBlock>();
@@ -1151,19 +1114,15 @@ namespace MadMod
             MatrixD shipMatrix = GetShipReferenceMatrix(droneGrid);
             MatrixD invShipRot = MatrixD.Transpose(shipMatrix.GetOrientation());
 
-            // 1. Express target Forward and Up in the ship's own local coordinates (Right=+X, Up=+Y, Back=+Z)
             Vector3D localFwd = Vector3D.TransformNormal(targetMatrix.Forward, invShipRot);
             Vector3D localUp = Vector3D.TransformNormal(targetMatrix.Up, invShipRot);
 
-            // 2. Exact Pitch, Yaw, Roll angles in ship-local radians:
-            //    localFwd = (0, 0, -1) and localUp = (0, 1, 0) when perfectly aligned!
-            double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z); // + = nose needs to pitch up
-            double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z); // + = nose needs to yaw left
-            double rollErr = Math.Atan2(localUp.X, localUp.Y);     // + = ship needs to roll clockwise (right)
+            double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z);
+            double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
+            double rollErr = Math.Atan2(localUp.X, localUp.Y);
 
             double totalErrSq = (pitchErr * pitchErr) + (yawErr * yawErr) + (rollErr * rollErr);
 
-            // 3. Hysteresis deadband: release at ~1.5 deg (0.026 rad), re-engage if > ~3.0 deg (0.052 rad)
             bool currentlyOverriding = false;
             foreach (var b in blocks)
             {
@@ -1183,14 +1142,12 @@ namespace MadMod
                 return;
             }
 
-            // 4. Build ship-local angular velocity vector (VRage right-hand axes: +X=PitchUp, +Y=YawLeft, -Z=RollRight)
             Vector3D shipLocalAngVel = new Vector3D(
                 pitchErr * 1.0,
                 yawErr * 1.0,
                 -rollErr * 1.0
             );
 
-            // Transform into world space so each gyro can map it into its own mounting orientation
             Vector3D worldAngVelCmd = Vector3D.TransformNormal(shipLocalAngVel, shipMatrix.GetOrientation());
 
             for (int i = 0; i < blocks.Count; i++)
@@ -1220,7 +1177,6 @@ namespace MadMod
 
                 if (controllers.Count > 0)
                 {
-                    // Prefer Main Cockpit if designated
                     foreach (var ctrl in controllers)
                     {
                         if (ctrl.IsMainCockpit)
@@ -1306,7 +1262,6 @@ namespace MadMod
                 {
                     state.PreCombatOrder = state.CurrentOrder;
                     state.IsInCombatOverride = true;
-                    // Hand control to AI Combat + AI Flight blocks
                     ReleaseAllFlightOverrides(droneGrid);
                     SetGridDampeners(droneGrid, true);
                     var move = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
@@ -1374,7 +1329,6 @@ namespace MadMod
 
                 MyRelationsBetweenPlayerAndBlock relation = GetRelationBetweenIdentities(ownerId, playerIdentityId);
 
-                // Prioritize worst-case / hostile relations on a tie
                 if (relation == MyRelationsBetweenPlayerAndBlock.Enemies)
                     return MyRelationsBetweenPlayerAndBlock.Enemies;
 
@@ -1401,7 +1355,6 @@ namespace MadMod
             IMyFaction ownerFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(ownerId);
             IMyFaction playerFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(playerId);
 
-            // If neither or only one is in a faction, default diplomatic stance is Enemies
             if (ownerFaction == null || playerFaction == null)
                 return MyRelationsBetweenPlayerAndBlock.Enemies;
 
@@ -1425,11 +1378,6 @@ namespace MadMod
             }
         }
 
-
-
-        /// 
-        /// Reads GPS:... lines from any Remote Control, Cockpit, or Programmable Block CustomData on the drone.
-        /// 
         private List<Vector3D> ParseWaypointsFromGrid(IMyCubeGrid grid)
         {
             var list = new List<Vector3D>();
@@ -1464,20 +1412,6 @@ namespace MadMod
                 block.SetValueBool("ActivateBehavior", active);
         }
 
-        /*private T GetFirstFunctionalBlock<T>(IMyCubeGrid grid) where T : class, IMyFunctionalBlock
-{
-    if (grid == null) return null;
-
-    var blocks = new List<VRage.Game.ModAPI.IMySlimBlock>();
-    grid.GetBlocks(blocks, slim => 
-    {
-        var fat = slim.FatBlock as T;
-        return fat != null && fat.IsFunctional;
-    });
-
-    return blocks.Count > 0 ? blocks[0].FatBlock as T : null;
-}*/
-
         private T GetFirstFunctionalBlock<T>(IMyCubeGrid grid) where T : class, IMyTerminalBlock
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
@@ -1488,15 +1422,6 @@ namespace MadMod
             return blocks.Count > 0 ? blocks[0] : null;
         }
 
-
-        /*        private T GetFirstFunctionalBlock<T>(IMyCubeGrid grid) where T : class, IMyFunctionalBlock
-                {
-                    var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
-                    if (gts == null) return null;
-                    var blocks = new List<T>();
-                    gts.GetBlocksOfType(blocks, b => b.CubeGrid == grid && b.IsFunctional);
-                    return blocks.Count > 0 ? blocks[0] : null;
-                }*/
         private T GetFirstWorkingBlock<T>(IMyCubeGrid grid) where T : class, IMyFunctionalBlock
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
@@ -1555,7 +1480,6 @@ namespace MadMod
 
         private void SampleGridTelemetry(IMyCubeGrid grid, out float speed, out float powerPct, out float h2Pct, out float integrityPct)
         {
-            // Resolve physics from grid or its root physical parent (handles subgrids where grid.Physics is null)
             var phys = grid.Physics ?? grid.GetTopMostParent()?.Physics;
             speed = phys != null ? phys.LinearVelocity.Length() : 0f;
 

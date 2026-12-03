@@ -16,7 +16,6 @@ namespace MadMod
         public override void BeforeStart()
         {
             MenuNetworkSync.Register();
-            // Listen for block creation to trigger one-time control registration
             MyAPIGateway.TerminalControls.CustomActionGetter += OnCustomActionGetter;
         }
 
@@ -59,7 +58,6 @@ namespace MadMod
             action.Name = new StringBuilder(name);
             action.Icon = iconPath;
 
-            // Only show this toolbar action when your TSS is actually selected on the screen
             action.Enabled = (block) =>
             {
                 var provider = block as IMyTextSurfaceProvider;
@@ -73,13 +71,11 @@ namespace MadMod
                 return false;
             };
 
-            // What happens when the player presses the toolbar button
             action.Action = (block) =>
             {
                 MenuNetworkSync.SendCommandToServer(block.EntityId, command);
             };
 
-            // Text shown in the cockpit toolbar slot
             action.Writer = (block, sb) =>
             {
                 sb.Append(command.ToString());
@@ -90,7 +86,6 @@ namespace MadMod
 
         private void RegisterActionsForType<T>() where T : IMyTerminalBlock
         {
-            // Query the game's actual action list so mod reloads never create duplicate actions!
             var existingActions = new System.Collections.Generic.List<IMyTerminalAction>();
             MyAPIGateway.TerminalControls.GetActions<T>(out existingActions);
             if (existingActions.Exists(a => a.Id == "MadMod_MenuSelect"))

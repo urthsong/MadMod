@@ -39,16 +39,28 @@ namespace MadMod
             int fleetWpCount = DroneFleetController.Instance?.GetMaxSubordinateWaypointCount(grid.EntityId) ?? 0;
             string fleetPatrolLabel = fleetWpCount > 0 ? $"Patrol ({fleetWpCount} WPs)" : "Patrol";
 
+            // --- NAV & LIDAR MENU ---
+            var navState = LidarNavSession.Instance?.GetOrCreateNavState(grid.EntityId);
+            var lidarSubMenu = BuildLidarSubMenu(grid, gts, navState);
+
+            string moveLabel = "Move";
+            if (navState != null && navState.HasMyDestination)
+            {
+                string activeTag = navState.IsSelfMoving ? " [ACTIVE]" : "";
+                moveLabel = $"Move ({navState.MyDestination.X:F0}, {navState.MyDestination.Y:F0}, {navState.MyDestination.Z:F0}){activeTag}";
+            }
+
             var navSubMenu = new List<MenuItem>()
             {
-                new MenuItem("Lidar", DoNothing),
+                new MenuItem("Lidar", lidarSubMenu),
                 new MenuItem("Align To", DoNothing),
                 new MenuItem("Toggle Flight Mode", DoNothing),
-                new MenuItem("Set Target", DoNothing),
-                new MenuItem("Move", DoNothing),
+                new MenuItem("Set Target", BuildSetMyDestinSubMenu(grid, navState)),
+                new MenuItem(moveLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleSelfMove)),
             };
             rootItems.Add(new MenuItem("Nav", navSubMenu));
 
+            // --- DRONES MENU ---
             var networkShipsMenu = BuildDroneNetworkSubMenu(grid);
 
             var droneSubMenu = new List<MenuItem>()
@@ -76,94 +88,230 @@ namespace MadMod
             return new MenuItem("MAIN MENU", rootItems);
         }
 
+        private static List<MenuItem> BuildLidarSubMenu(IMyCubeGrid grid, IMyGridTerminalSystem gts, GridNavState navState)
+        {
+            long gridId = grid.EntityId;
+            var items = new List<MenuItem>();
+
+            // 1. Scan Action
+            items.Add(new MenuItem("Scan", () => SendNavCmd(gridId, NavCommandType.ExecuteScan)));
+
+            // 2. Live Raycast Readout (displayed directly when scan succeeds until Clear Scan Data)
+            if (navState != null && navState.LastScan != null && navState.LastScan.HasData)
+            {
+                var s = navState.LastScan;
+                items.Add(new MenuItem($"[SCAN] {s.EntityName} ({s.EntityType})", DoNothing));
+                items.Add(new MenuItem($"  Rel: {s.Relationship} | Dist: {s.DistanceMeters:F0} m", DoNothing));
+                items.Add(new MenuItem($"  Vel: {s.Velocity.Length():F1} m/s ({s.Velocity.X:F0},{s.Velocity.Y:F0},{s.Velocity.Z:F0})", DoNothing));
+                items.Add(new MenuItem($"  Pos: {s.Position.X:F0}, {s.Position.Y:F0}, {s.Position.Z:F0}", DoNothing));
+            }
+
+            // 3. Set Scan Range Submenu
+            double currentRange = navState != null ? navState.ScanRangeMeters : 2500.0;
+            double[] presetRanges = new[] { 1000.0, 2500.0, 5000.0, 10000.0, 25000.0, 50000.0 };
+            var rangeItems = new List<MenuItem>();
+            foreach (double r in presetRanges)
+            {
+                double capturedRange = r;
+                string tag = Math.Abs(currentRange - capturedRange) < 1.0 ? " [ACTIVE]" : "";
+                rangeItems.Add(new MenuItem($"{capturedRange:N0} m{tag}", () =>
+                {
+                    LidarNavSession.Instance?.SendNavCommand(new NavCommandPacket
+                    {
+                        Command = NavCommandType.SetScanRange,
+                        GridEntityId = gridId,
+                        ScanRangeMeters = capturedRange
+                    });
+                }));
+            }
+            items.Add(new MenuItem("Set Scan Range", rangeItems));
+
+            // 4. Clear Scan Data
+            items.Add(new MenuItem("Clear Scan Data", () => SendNavCmd(gridId, NavCommandType.ClearScanData)));
+
+            // 5. Select Scan Camera Submenu (lists all functional cameras on grid)
+            var cameras = new List<IMyCameraBlock>();
+            gts.GetBlocksOfType(cameras, c => c.CubeGrid == grid && c.IsFunctional);
+            var camItems = new List<MenuItem>();
+            long selectedCamId = navState != null ? navState.SelectedCameraId : 0;
+            string selectedCamName = "None";
+
+            if (cameras.Count == 0)
+            {
+                camItems.Add(new MenuItem("(No Cameras Found)", DoNothing));
+            }
+            else
+            {
+                foreach (var cam in cameras)
+                {
+                    long camId = cam.EntityId;
+                    bool isSelected = (camId == selectedCamId);
+                    if (isSelected) selectedCamName = cam.CustomName;
+                    string label = isSelected ? $"{cam.CustomName} [ACTIVE]" : cam.CustomName;
+
+                    camItems.Add(new MenuItem(label, () =>
+                    {
+                        LidarNavSession.Instance?.SendNavCommand(new NavCommandPacket
+                        {
+                            Command = NavCommandType.SelectCamera,
+                            GridEntityId = gridId,
+                            CameraEntityId = camId
+                        });
+                    }));
+                }
+            }
+            items.Add(new MenuItem("Select Scan Camera", camItems));
+
+            // 6. Show Scan Camera Status Submenu
+            double chargedMeters = navState != null ? navState.AvailableScanRange : 0.0;
+            var statusItems = new List<MenuItem>()
+            {
+                new MenuItem($"Camera: {selectedCamName}", DoNothing),
+                new MenuItem($"Charged Range: {chargedMeters:N0} m", DoNothing),
+                new MenuItem($"Max Scan Range: {currentRange:N0} m", DoNothing),
+                new MenuItem(chargedMeters >= currentRange ? "Status: READY" : "Status: CHARGING", DoNothing)
+            };
+            items.Add(new MenuItem("Show Scan Camera Status", statusItems));
+
+            // 7. Send Destin / Clear Destin (Fleet Orders)
+            items.Add(new MenuItem("Send Destin", () => SendNavCmd(gridId, NavCommandType.SendDestinToFleet)));
+            items.Add(new MenuItem("Clear Destin", () => SendNavCmd(gridId, NavCommandType.ClearFleetDestin)));
+
+            // 8. Set My Destin / Clear My Destin (Self-Ship Autopilot)
+            items.Add(new MenuItem("Set My Destin", BuildSetMyDestinSubMenu(grid, navState)));
+            items.Add(new MenuItem("Clear My Destin", () => SendNavCmd(gridId, NavCommandType.ClearMyDestin)));
+
+            return items;
+        }
+
+        private static List<MenuItem> BuildSetMyDestinSubMenu(IMyCubeGrid grid, GridNavState navState)
+        {
+            long gridId = grid.EntityId;
+            var destItems = new List<MenuItem>();
+
+            // Option A: Use last Lidar scan coordinate
+            if (navState != null && navState.LastScan != null && navState.LastScan.HasData)
+            {
+                destItems.Add(new MenuItem($"From Last Scan ({navState.LastScan.EntityName})", () =>
+                    SendNavCmd(gridId, NavCommandType.SetMyDestinFromScan)));
+            }
+            else
+            {
+                destItems.Add(new MenuItem("From Last Scan (No Scan Data)", DoNothing));
+            }
+            // Option B: Manual Entry hint via chat (/madmod dest X Y Z or GPS string)
+            destItems.Add(new MenuItem("Manual Entry: Type '/madmod dest X Y Z' in chat", () =>
+            {
+                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Type '/madmod dest X Y Z' or '/madmod dest GPS:Name:X:Y:Z:#Color:' in chat.");
+            }));
+            // Option C: Pick directly from the local player's HUD GPS list using Up/Down/Select
+            long identityId = MyAPIGateway.Session?.Player?.IdentityId ?? 0;
+            if (identityId != 0 && MyAPIGateway.Session?.GPS != null)
+            {
+                var gpsList = MyAPIGateway.Session.GPS.GetGpsList(identityId);
+                for (int i = 0; i < gpsList.Count; i++)
+                {
+                    var gps = gpsList[i];
+                    Vector3D coords = gps.Coords;
+                    string gpsName = gps.Name;
+                    destItems.Add(new MenuItem($"GPS: {gpsName}", () =>
+                    {
+                        LidarNavSession.Instance?.SendNavCommand(new NavCommandPacket
+                        {
+                            Command = NavCommandType.SetMyDestinCoords,
+                            GridEntityId = gridId,
+                            TargetCoords = coords,
+                            TargetLabel = gpsName
+                        });
+                    }));
+                }
+            }
+            return destItems;
+        }
+        private static void SendNavCmd(long gridId, NavCommandType cmdType)
+        {
+            LidarNavSession.Instance?.SendNavCommand(new NavCommandPacket
+            {
+                Command = cmdType,
+                GridEntityId = gridId
+            });
+        }
         private static List<MenuItem> BuildDroneNetworkSubMenu(IMyCubeGrid commandGrid)
         {
             var shipItems = new List<MenuItem>();
             var reachableGrids = GridCommsSession.Instance?.GetReachableFriendlyGrids(commandGrid);
-
             if (reachableGrids == null || reachableGrids.Count == 0)
             {
                 shipItems.Add(new MenuItem("(No Reachable Ships)", DoNothing));
                 return shipItems;
             }
-
             foreach (var targetGrid in reachableGrids)
             {
                 long targetId = targetGrid.EntityId;
                 int shipWpCount = DroneFleetController.Instance?.GetPatrolWaypointCount(targetId) ?? 0;
                 string shipPatrolLabel = shipWpCount > 0 ? $"Patrol ({shipWpCount} WPs)" : "Patrol";
                 string baseName = string.IsNullOrWhiteSpace(targetGrid.DisplayName)
-                    ? $"Grid {targetId}"
-                    : targetGrid.DisplayName;
-
+                ? $"Grid {targetId}"
+                : targetGrid.DisplayName;
                 string badge = DroneFleetController.Instance?.GetStatusBadge(targetId, commandGrid.EntityId) ?? "";
                 string displayLabel = string.IsNullOrEmpty(badge) ? baseName : $"{baseName} {badge}";
-
                 var formationPresetsMenu = new List<MenuItem>()
 {
-    new MenuItem("V-Wedge", () => SendFormationPreset(commandGrid, FormationPresetType.VWedge)),
-    new MenuItem("Line Abreast", () => SendFormationPreset(commandGrid, FormationPresetType.LineAbreast)),
-    new MenuItem("Column", () => SendFormationPreset(commandGrid, FormationPresetType.Column)),
-    new MenuItem("Echelon Right", () => SendFormationPreset(commandGrid, FormationPresetType.EchelonRight))
+new MenuItem("V-Wedge", () => SendFormationPreset(commandGrid, FormationPresetType.VWedge, targetId)),
+new MenuItem("Line Abreast", () => SendFormationPreset(commandGrid, FormationPresetType.LineAbreast, targetId)),
+new MenuItem("Column", () => SendFormationPreset(commandGrid, FormationPresetType.Column, targetId)),
+new MenuItem("Echelon Right", () => SendFormationPreset(commandGrid, FormationPresetType.EchelonRight, targetId))
 };
-
                 var singleShipCommands = new List<MenuItem>()
-                {
-                    new MenuItem("Assign Leader (This Ship)", () => SendFleetOrder(commandGrid, DroneOrderType.AssignLeader, targetId)),
-                    new MenuItem("Set Formation Offset", () => SendFleetOrder(commandGrid, DroneOrderType.SetFormationOffset, targetId)),
-                    new MenuItem("Formation Presets", formationPresetsMenu),
-                    new MenuItem("Follow Leader", () => SendFleetOrder(commandGrid, DroneOrderType.FollowLeader, targetId)),
-                    new MenuItem("Stop Follow", () => SendFleetOrder(commandGrid, DroneOrderType.StopFollow, targetId)),
-                    new MenuItem("Coast (Space)", () => SendFleetOrder(commandGrid, DroneOrderType.Coast, targetId)),
-                    new MenuItem("Set Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.SetHomePosition, targetId)),
-                    new MenuItem("Clear Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.ClearHomePosition)),
-                    new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)),
-                    new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)),
-                    new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)),
-                    new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
-                    new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)),
-                    new MenuItem("Enable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableOffensiveAI, targetId)),
-                    new MenuItem("Disable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableOffensiveAI, targetId)),
-                    new MenuItem("Enable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableDefensiveAI, targetId)),
-                    new MenuItem("Disable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableDefensiveAI, targetId)),
-                    new MenuItem("Enable Move", () => SendFleetOrder(commandGrid, DroneOrderType.EnableMove, targetId)),
-                    new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.DisableMove, targetId))
-                };
-
+{
+new MenuItem("Assign Leader (This Ship)", () => SendFleetOrder(commandGrid, DroneOrderType.AssignLeader, targetId)),
+new MenuItem("Set Formation Offset", () => SendFleetOrder(commandGrid, DroneOrderType.SetFormationOffset, targetId)),
+new MenuItem("Formation Presets", formationPresetsMenu),
+new MenuItem("Follow Leader", () => SendFleetOrder(commandGrid, DroneOrderType.FollowLeader, targetId)),
+new MenuItem("Stop Follow", () => SendFleetOrder(commandGrid, DroneOrderType.StopFollow, targetId)),
+new MenuItem("Coast (Space)", () => SendFleetOrder(commandGrid, DroneOrderType.Coast, targetId)),
+new MenuItem("Set Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.SetHomePosition, targetId)),
+new MenuItem("Clear Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.ClearHomePosition, targetId)),
+new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)),
+new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)),
+new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)),
+new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
+new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)),
+new MenuItem("Enable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableOffensiveAI, targetId)),
+new MenuItem("Disable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableOffensiveAI, targetId)),
+new MenuItem("Enable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableDefensiveAI, targetId)),
+new MenuItem("Disable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableDefensiveAI, targetId)),
+new MenuItem("Enable Move", () => SendFleetOrder(commandGrid, DroneOrderType.EnableMove, targetId)),
+new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.DisableMove, targetId))
+};
                 double distMeters = Vector3D.Distance(commandGrid.GetPosition(), targetGrid.GetPosition());
                 string distStr = distMeters >= 1000.0 ? $"{distMeters / 1000.0:F2} km" : $"{distMeters:F0} m";
-
                 var dState = DroneFleetController.Instance?.GetDroneState(targetId);
                 float spd = dState != null ? dState.SyncedSpeed : (targetGrid.Physics != null ? targetGrid.Physics.LinearVelocity.Length() : 0f);
                 float pwr = dState != null ? dState.SyncedPowerPercent : 100f;
                 float h2 = dState != null ? dState.SyncedHydrogenPercent : -1f;
                 float hull = dState != null ? dState.SyncedIntegrityPercent : 100f;
-
                 var telemetrySubMenu = new List<MenuItem>()
 {
-    new MenuItem($"Range: {distStr}", DoNothing),
-    new MenuItem($"Speed: {spd:F1} m/s", DoNothing),
-    new MenuItem($"Battery: {pwr:F0}%", DoNothing),
-    new MenuItem(h2 >= 0f ? $"Hydrogen: {h2:F0}%" : "Hydrogen: N/A", DoNothing),
-    new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
+new MenuItem($"Range: {distStr}", DoNothing),
+new MenuItem($"Speed: {spd:F1} m/s", DoNothing),
+new MenuItem($"Battery: {pwr:F0}%", DoNothing),
+new MenuItem(h2 >= 0f ? $"Hydrogen: {h2:F0}%" : "Hydrogen: N/A", DoNothing),
+new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
 };
                 shipItems.Add(new MenuItem("Telemetry", telemetrySubMenu));
                 shipItems.Add(new MenuItem(displayLabel, singleShipCommands));
             }
-
             return shipItems;
         }
-
         private static void SendFormationPreset(IMyCubeGrid commandGrid, FormationPresetType preset, long targetDroneId = 0)
         {
             if (!MyAPIGateway.Session.IsServer || GridCommsSession.Instance == null)
                 return;
-
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(commandGrid);
             var antennas = new List<IMyRadioAntenna>();
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
             if (antennas.Count == 0) return;
-
             var cmdPayload = new DroneCommandPayload
             {
                 Order = DroneOrderType.ApplyFormationPreset,
@@ -171,27 +319,22 @@ namespace MadMod
                 LeaderGridId = commandGrid.EntityId,
                 Preset = preset
             };
-
             var netWrapper = new CommsNetPacket
             {
                 Channel = DroneFleetController.DroneCommandChannel,
                 StringPayload = $"Preset:{preset}",
                 BinaryPayload = MyAPIGateway.Utilities.SerializeToBinary(cmdPayload)
             };
-
             GridCommsSession.Instance.TrySendMessage(antennas[0], DroneFleetController.DroneCommandChannel, netWrapper);
         }
-
         private static void SendFleetOrder(IMyCubeGrid commandGrid, DroneOrderType order, long targetDroneId = 0)
         {
             if (!MyAPIGateway.Session.IsServer || GridCommsSession.Instance == null)
                 return;
-
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(commandGrid);
             var antennas = new List<IMyRadioAntenna>();
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
             if (antennas.Count == 0) return;
-
             var cmdPayload = new DroneCommandPayload
             {
                 Order = order,
@@ -199,19 +342,14 @@ namespace MadMod
                 LeaderGridId = commandGrid.EntityId,
                 HomePosition = commandGrid.GetPosition() + (commandGrid.WorldMatrix.Up * 50.0)
             };
-
             var netWrapper = new CommsNetPacket
             {
                 Channel = DroneFleetController.DroneCommandChannel,
                 StringPayload = order.ToString(),
                 BinaryPayload = MyAPIGateway.Utilities.SerializeToBinary(cmdPayload)
             };
-
             GridCommsSession.Instance.TrySendMessage(antennas[0], DroneFleetController.DroneCommandChannel, netWrapper);
         }
-
         private static void DoNothing() { }
     }
 }
-
-

@@ -37,7 +37,6 @@ namespace MadMod
         [ProtoMember(4)]
         public string Channel;
 
-        // Use string or byte[] for arbitrary payloads; ProtoBuf does not support 'object'
         [ProtoMember(5)]
         public string StringPayload;
 
@@ -51,13 +50,11 @@ namespace MadMod
     [MySessionComponentDescriptor(MyUpdateOrder.AfterSimulation)]
     public class GridCommsNetworkManager : MySessionComponentBase
     {
-        // Pick a unique ushort ID (e.g., derived from your Steam Workshop Mod ID)
         private const ushort NetworkHandlerId = 49281;
 
         private const string ConfigFileName = "MadModConfig.xml";
         public static MadModSettings Settings { get; private set; } = new MadModSettings();
 
-        // Active TSS scripts on the client subscribe to this event
         public static event Action<CommsNetPacket> OnClientPacketDelivered;
 
         public override void LoadData()
@@ -83,7 +80,6 @@ namespace MadMod
 
         public override void BeforeStart()
         {
-            // Clients ask the server for the World Storage settings as soon as the session starts
             if (!MyAPIGateway.Session.IsServer)
             {
                 var req = new CommsNetPacket { Direction = PacketDirection.ClientRequestConfig };
@@ -109,7 +105,7 @@ namespace MadMod
             {
                 MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(NetworkHandlerId, OnNetworkMessageReceived);
                 MyAPIGateway.Utilities.MessageEntered -= OnChatMessageEntered;
-                OnClientPacketDelivered = null; // Prevent memory leaks across world reloads
+                OnClientPacketDelivered = null;
             }
             catch (Exception ex)
             {
@@ -225,12 +221,6 @@ namespace MadMod
                 okButtonCaption: "Close"
             );
         }
-
-
-
-        /// <summary>
-        /// Called on a client (e.g., from a Terminal Control button) to request a transmission.
-        /// </summary>
         public void RequestSendFromClient(long senderBlockId, string channel, string message, byte[] rawData = null)
         {
             var packet = new CommsNetPacket
@@ -255,9 +245,6 @@ namespace MadMod
             }
         }
 
-        /// <summary>
-        /// Called on the server when GridCommsSession delivers a packet to a reachable grid.
-        /// </summary>
         public void BroadcastDeliveryToGridClients(IMyCubeGrid targetGrid, long senderBlockId, string channel, string message, byte[] rawData = null)
         {
             if (!MyAPIGateway.Session.IsServer || targetGrid == null || targetGrid.Closed)
@@ -275,7 +262,6 @@ namespace MadMod
 
             byte[] bytes = MyAPIGateway.Utilities.SerializeToBinary(packet);
 
-            // Send only to players currently controlling/seated on the target grid (or nearby)
             var players = new List<IMyPlayer>();
             MyAPIGateway.Players.GetPlayers(players);
 
@@ -283,7 +269,6 @@ namespace MadMod
             {
                 if (player.IsBot) continue;
 
-                // Filter: deliver to players seated on the target grid or within 500m of it
                 var controlledBlock = player.Controller?.ControlledEntity as IMyCubeBlock;
                 bool isOnGrid = controlledBlock != null && controlledBlock.CubeGrid == targetGrid;
                 bool isNearby = player.Character != null &&
@@ -292,7 +277,7 @@ namespace MadMod
                 if (isOnGrid || isNearby)
                 {
                     if (player.SteamUserId == MyAPIGateway.Multiplayer.MyId)
-                        HandleServerDeliveryOnClient(packet); // Listen-server host
+                        HandleServerDeliveryOnClient(packet);
                     else
                         MyAPIGateway.Multiplayer.SendMessageTo(NetworkHandlerId, bytes, player.SteamUserId, reliable: true);
                 }
@@ -343,7 +328,6 @@ namespace MadMod
             if (rawBytes == null || rawBytes.Length == 0)
                 return;
 
-            // Reject oversized packets to protect server memory
             if (rawBytes.Length > 32768)
                 return;
 
@@ -406,10 +390,8 @@ namespace MadMod
                 return;
             }
 
-            // Overwrite active settings with fresh default values
             Settings = new MadModSettings();
 
-            // Save defaults to MadModConfig.xml and push to all connected clients
             SaveConfigToWorldStorage();
             BroadcastConfigToClients();
 
@@ -542,7 +524,6 @@ namespace MadMod
                 return;
             }
 
-            // Persist changes to MadModConfig.xml and push to all connected players
             SaveConfigToWorldStorage();
             BroadcastConfigToClients();
 
@@ -572,7 +553,6 @@ namespace MadMod
 
         private void ReloadAndBroadcastConfig(ulong requesterSteamId)
         {
-            // Verify the requester is at least an Admin on the server
             MyPromoteLevel level = MyAPIGateway.Session.GetUserPromoteLevel(requesterSteamId);
             if (level < MyPromoteLevel.Admin)
             {
@@ -581,12 +561,10 @@ namespace MadMod
                 return;
             }
 
-            // Re-read MadModConfig.xml from World Storage
             LoadConfigFromWorldStorage();
 
             BroadcastConfigToClients();
 
-            // Confirm to the host/admin
             if (requesterSteamId == MyAPIGateway.Multiplayer.MyId)
                 SendChatToPlayer(requesterSteamId, "Config reloaded from World Storage and synced to clients.");
         }
@@ -619,16 +597,14 @@ namespace MadMod
             if (senderBlock == null || senderBlock.Closed || !senderBlock.IsWorking)
                 return;
 
-            // Security check: verify the requesting Steam user actually has access to this block
             long playerIdentityId = MyAPIGateway.Players.TryGetIdentityId(senderSteamId);
             if (!senderBlock.HasPlayerAccess(playerIdentityId))
                 return;
 
-            // Forward into your server-side antenna relay queue
             GridCommsSession.Instance?.TrySendMessage(
                 senderBlock,
                 packet.Channel,
-                packet // Pass the validated DTO as payload
+                packet
             );
         }
 
@@ -643,10 +619,7 @@ namespace MadMod
             var grid = gridEntity as IMyCubeGrid;
             if (grid == null) return;
 
-            // Forward the validated packet to any active TSS displays on this client
             OnClientPacketDelivered?.Invoke(packet);
-
-            // Trigger client-side UI, LCD text updates, sound effects, or HUD notifications here
         }
     }
 }

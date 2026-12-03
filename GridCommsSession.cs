@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Sandbox.ModAPI;
-using Sandbox.ModAPI.Ingame; // Only for MyLaserAntennaStatus enum
+using Sandbox.ModAPI.Ingame;
 using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.ModAPI;
@@ -151,7 +151,6 @@ namespace MadMod
 
             _lastSendTickBySender[sender.EntityId] = currentTick;
 
-            // Resolve reachable grids along with the cumulative signal travel distance (in meters)
             Dictionary<IMyCubeGrid, double> gridDistances = ResolveReachableGridsWithDistance(sender.CubeGrid, sender.OwnerId);
 
             double speedPerTick = Math.Max(1.0, settings.SpeedOfLightMetersPerTick);
@@ -221,11 +220,9 @@ namespace MadMod
                 if (grid == null || grid.MarkedForClose || grid.IsStatic)
                     continue;
 
-                // Exclude self and attached subgrids
                 if (sourceGroup.Contains(grid))
                     continue;
 
-                // Must be owned by the same player or same faction
                 if (grid.BigOwners == null || grid.BigOwners.Count == 0)
                     continue;
 
@@ -242,7 +239,6 @@ namespace MadMod
                     results.Add(grid);
             }
 
-            // Sort deterministically so Client and Server menu indices always match
             results.Sort((a, b) =>
             {
                 int cmp = string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
@@ -261,7 +257,6 @@ namespace MadMod
             var unvisitedAntennas = new HashSet<IMyTerminalBlock>();
             var antennaDistances = new Dictionary<IMyTerminalBlock, double>();
 
-            // Seed source grid and all logically connected subgrids at 0 meters
             var initialGroup = new HashSet<IMyCubeGrid>();
             MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Logical, initialGroup);
             foreach (var g in initialGroup)
@@ -306,12 +301,11 @@ namespace MadMod
                 }
 
                 if (current == null)
-                    break; // Remaining antennas are out of range
+                    break;
 
                 unvisitedAntennas.Remove(current);
                 Vector3D currentPos = current.GetPosition();
 
-                // 1. Radio Broadcast Hop
                 var radio = current as IMyRadioAntenna;
                 if (radio != null)
                 {
@@ -338,7 +332,6 @@ namespace MadMod
                     }
                 }
 
-                // 2. Laser Point-to-Point Hop
                 var laser = current as IMyLaserAntenna;
                 if (laser != null)
                 {
@@ -385,7 +378,6 @@ namespace MadMod
             if (!improved)
                 return;
 
-            // Update all antennas attached to this logical grid group with the shorter arrival distance
             foreach (var r in validRadios)
             {
                 if (subgrids.Contains(r.CubeGrid))

@@ -26,7 +26,9 @@ namespace MadMod
         SetHomePosition = 16,
         ClearHomePosition = 17,
         AddPatrolWaypoint = 18,
-        ClearPatrolWaypoints = 19
+        ClearPatrolWaypoints = 19,
+        MoveToDestination = 20, 
+        ClearDestination = 21
     }
 
     public enum FormationPresetType : byte
@@ -79,13 +81,13 @@ namespace MadMod
         public float SpeedMetersPerSec;
 
         [ProtoMember(7)]
-        public float PowerPercent; // 0.0 to 100.0 (average stored battery %)
+        public float PowerPercent;
 
         [ProtoMember(8)]
-        public float HydrogenPercent; // 0.0 to 100.0 (average H2 tank fill %, -1 if no H2 tanks)
+        public float HydrogenPercent;
 
         [ProtoMember(9)]
-        public float HullIntegrityPercent; // 0.0 to 100.0 (functional blocks / total blocks)
+        public float HullIntegrityPercent;
 
     }
 
@@ -109,18 +111,16 @@ namespace MadMod
         public List<Vector3D> PatrolWaypoints = new List<Vector3D>();
         public int SyncedWaypointCount;
         public bool PropulsionEnabled = true;
-
-        // Combat Override Auto-Resume tracking
         public bool IsInCombatOverride;
         public DroneOrderType PreCombatOrder;
+        public Vector3D TargetDestination;
+        public bool HasTargetDestination;
 
-        // Runtime staggered obstacle avoidance cache (not saved to XML)
         [XmlIgnore]
         public Vector3D CachedAvoidanceOffset;
 
         [XmlIgnore]
         public int AvoidanceExpireTick;
-        // Runtime synced telemetry (excluded from XML save)
 
         [XmlIgnore]
         public float SyncedSpeed;
