@@ -86,15 +86,15 @@ namespace MadMod
     ? "Align To [ALIGNING]"
     : "Align To";
 
-    string flightModeLabel = (navState != null && navState.FlightMode == SelfFlightMode.SingleAxis)
-    ? "Flight Mode: Single-Axis"
-    : "Flight Mode: Standard";
+            string flightModeLabel = (navState != null && navState.FlightMode == SelfFlightMode.SingleAxis)
+            ? "Flight Mode: Single-Axis"
+            : "Flight Mode: Standard";
 
 
             var navSubMenu = new List<MenuItem>()
             {
                 new MenuItem("Lidar", lidarSubMenu),
-                new MenuItem(alignLabel,() => SendNavCmd(grid.EntityId, NavCommandType.ToggleAlignTo)), 
+                new MenuItem(alignLabel,() => SendNavCmd(grid.EntityId, NavCommandType.ToggleAlignTo)),
                 new MenuItem(flightModeLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleFlightMode)),
                 new MenuItem("Set Target", BuildSetMyDestinSubMenu(grid, navState)),
                 new MenuItem(moveLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleSelfMove)),
@@ -108,10 +108,10 @@ namespace MadMod
             var droneSubMenu = new List<MenuItem>()
             {
                 new MenuItem("Drone Network", networkShipsMenu),
+                new MenuItem("Assign All Reachable Drones", () => SendFleetOrder(grid, DroneOrderType.AssignLeader, 0)),
                 new MenuItem("Follow Leader", () => SendFleetOrder(grid, DroneOrderType.FollowLeader)),
                 new MenuItem("Stop Follow", () => SendFleetOrder(grid, DroneOrderType.StopFollow)),
                 new MenuItem("Set Formation Offset", () => SendFleetOrder(grid, DroneOrderType.SetFormationOffset)),
-                new MenuItem("Coast (Space)", () => SendFleetOrder(grid, DroneOrderType.Coast)),
                 new MenuItem("Set Home Position", () => SendFleetOrder(grid, DroneOrderType.SetHomePosition)),
                 new MenuItem("Clear Home Position", () => SendFleetOrder(grid, DroneOrderType.ClearHomePosition)),
                 new MenuItem("Return Home", () => SendFleetOrder(grid, DroneOrderType.ReturnHome)),
@@ -220,9 +220,8 @@ namespace MadMod
             items.Add(new MenuItem("Clear Destin", () => SendNavCmd(gridId, NavCommandType.ClearFleetDestin)));
 
             // 8. Set My Destin / Clear My Destin (Self-Ship Autopilot)
-            items.Add(new MenuItem("Set My Destin", BuildSetMyDestinSubMenu(grid, navState)));
+            items.Add(new MenuItem("Set My Destin", () => SendNavCmd(gridId, NavCommandType.SetMyDestinFromScan)));
             items.Add(new MenuItem("Clear My Destin", () => SendNavCmd(gridId, NavCommandType.ClearMyDestin)));
-
             return items;
         }
 
@@ -304,28 +303,6 @@ new MenuItem("Line Abreast", () => SendFormationPreset(commandGrid, FormationPre
 new MenuItem("Column", () => SendFormationPreset(commandGrid, FormationPresetType.Column, targetId)),
 new MenuItem("Echelon Right", () => SendFormationPreset(commandGrid, FormationPresetType.EchelonRight, targetId))
 };
-                var singleShipCommands = new List<MenuItem>()
-{
-new MenuItem("Assign Leader (This Ship)", () => SendFleetOrder(commandGrid, DroneOrderType.AssignLeader, targetId)),
-new MenuItem("Set Formation Offset", () => SendFleetOrder(commandGrid, DroneOrderType.SetFormationOffset, targetId)),
-new MenuItem("Formation Presets", formationPresetsMenu),
-new MenuItem("Follow Leader", () => SendFleetOrder(commandGrid, DroneOrderType.FollowLeader, targetId)),
-new MenuItem("Stop Follow", () => SendFleetOrder(commandGrid, DroneOrderType.StopFollow, targetId)),
-new MenuItem("Coast (Space)", () => SendFleetOrder(commandGrid, DroneOrderType.Coast, targetId)),
-new MenuItem("Set Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.SetHomePosition, targetId)),
-new MenuItem("Clear Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.ClearHomePosition, targetId)),
-new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)),
-new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)),
-new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)),
-new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
-new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)),
-new MenuItem("Enable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableOffensiveAI, targetId)),
-new MenuItem("Disable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableOffensiveAI, targetId)),
-new MenuItem("Enable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableDefensiveAI, targetId)),
-new MenuItem("Disable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableDefensiveAI, targetId)),
-new MenuItem("Enable Move", () => SendFleetOrder(commandGrid, DroneOrderType.EnableMove, targetId)),
-new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.DisableMove, targetId))
-};
                 double distMeters = Vector3D.Distance(commandGrid.GetPosition(), targetGrid.GetPosition());
                 string distStr = distMeters >= 1000.0 ? $"{distMeters / 1000.0:F2} km" : $"{distMeters:F0} m";
                 var dState = DroneFleetController.Instance?.GetDroneState(targetId);
@@ -341,7 +318,52 @@ new MenuItem($"Battery: {pwr:F0}%", DoNothing),
 new MenuItem(h2 >= 0f ? $"Hydrogen: {h2:F0}%" : "Hydrogen: N/A", DoNothing),
 new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
 };
-                shipItems.Add(new MenuItem("Telemetry", telemetrySubMenu));
+                var assignLeaderSubMenu = new List<MenuItem>();
+                long currentLeaderId = dState != null ? dState.LeaderGridId : 0;
+
+                string thisShipName = string.IsNullOrWhiteSpace(commandGrid.DisplayName) ? "This Ship" : commandGrid.DisplayName;
+                string thisShipTag = (currentLeaderId == commandGrid.EntityId) ? " [ACTIVE]" : "";
+                assignLeaderSubMenu.Add(new MenuItem($"This Ship ({thisShipName}){thisShipTag}", () =>
+                    SendFleetOrder(commandGrid, DroneOrderType.AssignLeader, targetId, commandGrid.EntityId)));
+
+                foreach (var candidateLeader in reachableGrids)
+                {
+                    if (candidateLeader.EntityId == targetId)
+                        continue;
+
+                    long candidateId = candidateLeader.EntityId;
+                    string candidateName = string.IsNullOrWhiteSpace(candidateLeader.DisplayName)
+                        ? $"Grid {candidateId}"
+                        : candidateLeader.DisplayName;
+                    string activeTag = (currentLeaderId == candidateId) ? " [ACTIVE]" : "";
+
+                    assignLeaderSubMenu.Add(new MenuItem($"{candidateName}{activeTag}", () =>
+                        SendFleetOrder(commandGrid, DroneOrderType.AssignLeader, targetId, candidateId)));
+                }
+
+
+                var singleShipCommands = new List<MenuItem>()
+{
+new MenuItem("Telemetry", telemetrySubMenu),
+new MenuItem("Assign Leader", assignLeaderSubMenu),
+new MenuItem("Set Formation Offset", () => SendFleetOrder(commandGrid, DroneOrderType.SetFormationOffset, targetId)),
+new MenuItem("Formation Presets", formationPresetsMenu),
+new MenuItem("Follow Leader", () => SendFleetOrder(commandGrid, DroneOrderType.FollowLeader, targetId)),
+new MenuItem("Stop Follow", () => SendFleetOrder(commandGrid, DroneOrderType.StopFollow, targetId)),
+new MenuItem("Set Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.SetHomePosition, targetId)),
+new MenuItem("Clear Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.ClearHomePosition, targetId)),
+new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)),
+new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)),
+new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)),
+new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
+new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)),
+new MenuItem("Enable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableOffensiveAI, targetId)),
+new MenuItem("Disable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableOffensiveAI, targetId)),
+new MenuItem("Enable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableDefensiveAI, targetId)),
+new MenuItem("Disable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableDefensiveAI, targetId)),
+new MenuItem("Enable Move", () => SendFleetOrder(commandGrid, DroneOrderType.EnableMove, targetId)),
+new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.DisableMove, targetId))
+};
                 shipItems.Add(new MenuItem(displayLabel, singleShipCommands));
             }
             return shipItems;
@@ -354,11 +376,16 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
             var antennas = new List<IMyRadioAntenna>();
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
             if (antennas.Count == 0) return;
+            var dState = DroneFleetController.Instance?.GetDroneState(targetDroneId);
+            long effectiveLeaderId = (targetDroneId != 0 && dState != null && dState.LeaderGridId != 0)
+                ? dState.LeaderGridId
+                : commandGrid.EntityId;
+
             var cmdPayload = new DroneCommandPayload
             {
                 Order = DroneOrderType.ApplyFormationPreset,
                 TargetDroneGridId = targetDroneId,
-                LeaderGridId = commandGrid.EntityId,
+                LeaderGridId = effectiveLeaderId,
                 Preset = preset
             };
             var netWrapper = new CommsNetPacket
@@ -369,10 +396,11 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
             };
             GridCommsSession.Instance.TrySendMessage(antennas[0], DroneFleetController.DroneCommandChannel, netWrapper);
         }
-        private static void SendFleetOrder(IMyCubeGrid commandGrid, DroneOrderType order, long targetDroneId = 0)
+        private static void SendFleetOrder(IMyCubeGrid commandGrid, DroneOrderType order, long targetDroneId = 0, long overrideLeaderId = 0)
         {
             if (!MyAPIGateway.Session.IsServer || GridCommsSession.Instance == null)
                 return;
+
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(commandGrid);
             var antennas = new List<IMyRadioAntenna>();
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
@@ -381,7 +409,7 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
             {
                 Order = order,
                 TargetDroneGridId = targetDroneId,
-                LeaderGridId = commandGrid.EntityId,
+                LeaderGridId = overrideLeaderId != 0 ? overrideLeaderId : commandGrid.EntityId,
                 HomePosition = commandGrid.GetPosition() + (commandGrid.WorldMatrix.Up * 50.0)
             };
             var netWrapper = new CommsNetPacket

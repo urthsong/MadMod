@@ -1,4 +1,5 @@
 using VRage.ModAPI;
+using SpaceEngineers.Game.ModAPI;
 using System;
 using System.Collections.Generic;
 using Sandbox.ModAPI;
@@ -108,11 +109,18 @@ namespace MadMod
             if (!hasState)
                 return isSubLeader ? "[LEAD]" : "";
 
+            if (state.IsAntennaOffline)
+                return isSubLeader ? "[LEAD|NO-COMM]" : "[NO-COMM]";
+
             if (state.IsInCombatOverride)
                 return isSubLeader ? "[LEAD|COMBAT]" : "[COMBAT]";
 
             if (!state.PropulsionEnabled)
                 return isSubLeader ? "[LEAD|HOLD]" : "[HOLD]";
+
+            if (state.CurrentOrder == DroneOrderType.FollowLeader && state.IsCoasting)
+                return isSubLeader ? "[LEAD|COAST]" : "[COAST]";
+
 
             string orderTag;
             switch (state.CurrentOrder)
@@ -162,7 +170,9 @@ namespace MadMod
                                 SyncedSpeed = e.SpeedMetersPerSec,
                                 SyncedPowerPercent = e.PowerPercent,
                                 SyncedHydrogenPercent = e.HydrogenPercent,
-                                SyncedIntegrityPercent = e.HullIntegrityPercent
+                                SyncedIntegrityPercent = e.HullIntegrityPercent,
+                                IsAntennaOffline = e.IsAntennaOffline,
+                                IsCoasting = e.IsCoasting
                             };
                         }
                     }
@@ -254,6 +264,8 @@ namespace MadMod
                     CurrentOrder = kvp.Value.CurrentOrder,
                     IsInCombatOverride = kvp.Value.IsInCombatOverride,
                     PatrolWaypointCount = kvp.Value.PatrolWaypoints?.Count ?? 0,
+                    IsAntennaOffline = kvp.Value.IsAntennaOffline,
+                    IsCoasting = kvp.Value.IsCoasting,
                     SpeedMetersPerSec = spd,
                     PowerPercent = pwr,
                     HydrogenPercent = h2,
@@ -594,14 +606,42 @@ namespace MadMod
             IMyEntity leaderEnt;
             if (!MyAPIGateway.Entities.TryGetEntityById(state.LeaderGridId, out leaderEnt) || leaderEnt.MarkedForClose)
                 return;
-            Vector3D worldDelta = droneGrid.GetPosition() - leaderEnt.GetPosition();
-            MatrixD invLeaderRot = MatrixD.Transpose(leaderEnt.WorldMatrix.GetOrientation());
+
+            var leaderGrid = leaderEnt as IMyCubeGrid;
+            MatrixD leaderMatrix = leaderGrid != null ? GetShipReferenceMatrix(leaderGrid) : leaderEnt.WorldMatrix;
+
+            Vector3D worldDelta = droneGrid.GetPosition() - leaderMatrix.Translation;
+            MatrixD invLeaderRot = MatrixD.Transpose(leaderMatrix.GetOrientation());
             Vector3D localOffset = Vector3D.TransformNormal(worldDelta, invLeaderRot);
+
             if (localOffset.LengthSquared() < 225.0)
                 localOffset = new Vector3D(50.0, 0.0, 50.0);
+
             state.FormationLocalOffset = localOffset;
             state.HasFormationOffset = true;
         }
+
+        private int GetHierarchyDepth(long gridId)
+        {
+            int depth = 0;
+            long current = gridId;
+            var visited = new HashSet<long>();
+            while (current != 0 && visited.Add(current))
+            {
+                DroneState st;
+                if (_droneStates.TryGetValue(current, out st) && st.LeaderGridId != 0)
+                {
+                    depth++;
+                    current = st.LeaderGridId;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            return depth;
+        }
+
         public override void UpdateAfterSimulation()
         {
             if (!MyAPIGateway.Session.IsServer || _droneStates.Count == 0)
@@ -614,33 +654,87 @@ namespace MadMod
             }
             bool checkCombat = (_tickCounter % 60 == 0);
             var toRemove = new List<long>();
-            foreach (var kvp in _droneStates)
+
+            // Sort topologically: tier-1 drones update before tier-2+ sub-followers
+            var orderedIds = new List<long>(_droneStates.Keys);
+            orderedIds.Sort((a, b) => GetHierarchyDepth(a).CompareTo(GetHierarchyDepth(b)));
+
+            foreach (long droneId in orderedIds)
             {
+                DroneState state;
+                if (!_droneStates.TryGetValue(droneId, out state))
+                    continue;
+
                 IMyEntity ent;
-                if (!MyAPIGateway.Entities.TryGetEntityById(kvp.Key, out ent) || ent.MarkedForClose)
+                if (!MyAPIGateway.Entities.TryGetEntityById(droneId, out ent) || ent.MarkedForClose)
                 {
-                    toRemove.Add(kvp.Key);
+                    toRemove.Add(droneId);
                     continue;
                 }
                 var droneGrid = ent as IMyCubeGrid;
                 if (droneGrid == null || droneGrid.Physics == null || droneGrid.IsStatic)
                     continue;
-                var state = kvp.Value;
-                if (checkCombat)
+
+                // 1. Player seated in cockpit: immediately cancel order and yield full manual control
+                if (IsGridControlledByPlayer(droneGrid))
                 {
-                    var myComm = GetFirstWorkingBlock<IMyRadioAntenna>(droneGrid);
-                    if (myComm == null)
+                    if (state.CurrentOrder != DroneOrderType.None || state.IsInCombatOverride)
                     {
+                        state.CurrentOrder = DroneOrderType.None;
+                        state.IsInCombatOverride = false;
                         ReleaseAllFlightOverrides(droneGrid);
                         SetGridDampeners(droneGrid, true);
-                        state.CurrentOrder = DroneOrderType.FollowLeader;
+                        SaveDroneStatesToWorldStorage();
+                        BroadcastFleetSyncToAllClients();
+                        OnFleetStateUpdated?.Invoke();
                     }
+                    continue;
+                }
+
+                // 2. Antenna Off / Not Broadcasting: pause all drone orders without deleting them
+                var myComm = GetFirstWorkingBlock<IMyRadioAntenna>(droneGrid);
+                bool antennaOffline = (myComm == null || !myComm.IsBroadcasting);
+                if (antennaOffline)
+                {
+                    if (!state.IsAntennaOffline)
+                    {
+                        state.IsAntennaOffline = true;
+                        state.IsInCombatOverride = false;
+                        ReleaseAllFlightOverrides(droneGrid);
+                        SetGridDampeners(droneGrid, true);
+                        BroadcastFleetSyncToAllClients();
+                        OnFleetStateUpdated?.Invoke();
+                    }
+                    else
+                    {
+                        ReleaseAllFlightOverrides(droneGrid);
+                    }
+                    continue;
+                }
+                else if (state.IsAntennaOffline)
+                {
+                    state.IsAntennaOffline = false;
+                    BroadcastFleetSyncToAllClients();
+                    OnFleetStateUpdated?.Invoke();
+                }
+
+                // 3. Magnetic plate / landing gear locked or docked to leader: hold overrides while parked
+                if (IsGridDockedOrLocked(droneGrid, state.LeaderGridId))
+                {
+                    ReleaseAllFlightOverrides(droneGrid);
+                    continue;
+                }
+
+                if (checkCombat)
+                {
                     CheckCombatOverrideAndAutoResume(droneGrid, state);
                 }
+
                 if (state.IsInCombatOverride)
                     continue;
                 if (!state.PropulsionEnabled)
                     continue;
+
                 switch (state.CurrentOrder)
                 {
                     case DroneOrderType.FollowLeader:
@@ -673,6 +767,39 @@ namespace MadMod
                 OnFleetStateUpdated?.Invoke();
             }
         }
+
+
+        private bool IsGridControlledByPlayer(IMyCubeGrid grid)
+        {
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts == null) return false;
+
+            var cockpits = new List<IMyCockpit>();
+            gts.GetBlocksOfType(cockpits, c => c.CubeGrid == grid && c.IsUnderControl);
+            return cockpits.Count > 0;
+        }
+
+        private bool IsGridDockedOrLocked(IMyCubeGrid droneGrid, long leaderGridId)
+        {
+            if (leaderGridId != 0)
+            {
+                IMyEntity leaderEnt;
+                if (MyAPIGateway.Entities.TryGetEntityById(leaderGridId, out leaderEnt) && !leaderEnt.MarkedForClose)
+                {
+                    var leaderGrid = leaderEnt as IMyCubeGrid;
+                    if (leaderGrid != null && droneGrid.IsSameConstructAs(leaderGrid))
+                        return true;
+                }
+            }
+
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(droneGrid);
+            if (gts == null) return false;
+
+            var gears = new List<IMyLandingGear>();
+            gts.GetBlocksOfType(gears, g => g.CubeGrid == droneGrid && g.IsLocked);
+            return gears.Count > 0;
+        }
+
         // =====================================================================
         // CUSTOM SERVER-SIDE THRUST & GYRO FLIGHT PHYSICS (NO AI BLOCKS USED)
         // =====================================================================
@@ -723,6 +850,40 @@ namespace MadMod
                 ReleaseGyroOverrides(droneGrid);
         }
 
+        private bool IsRootLeaderCoasting(IMyCubeGrid droneGrid)
+        {
+            if (droneGrid?.Physics == null || droneGrid.Physics.Gravity.LengthSquared() > 0.01f)
+                return false;
+
+            long rootLeaderId = GetRootLeaderId(droneGrid.EntityId);
+            if (rootLeaderId == 0 || rootLeaderId == droneGrid.EntityId)
+                return false;
+
+            IMyEntity rootEnt;
+            if (!MyAPIGateway.Entities.TryGetEntityById(rootLeaderId, out rootEnt) || rootEnt.MarkedForClose)
+                return false;
+
+            var rootGrid = rootEnt as IMyCubeGrid;
+            if (rootGrid == null)
+                return false;
+
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(rootGrid);
+            if (gts == null)
+                return false;
+
+            var controllers = new List<IMyShipController>();
+            gts.GetBlocksOfType(controllers, c => c.CubeGrid == rootGrid && c.IsFunctional);
+            if (controllers.Count == 0)
+                return false;
+
+            for (int i = 0; i < controllers.Count; i++)
+            {
+                if (controllers[i].IsMainCockpit)
+                    return !controllers[i].DampenersOverride;
+            }
+
+            return !controllers[0].DampenersOverride;
+        }
 
         private void UpdateFollowLeaderPhysics(IMyCubeGrid droneGrid, DroneState state)
         {
@@ -737,15 +898,16 @@ namespace MadMod
             var leaderGrid = leaderEnt as IMyCubeGrid;
             MatrixD leaderMatrix = leaderGrid != null ? GetShipReferenceMatrix(leaderGrid) : leaderEnt.WorldMatrix;
 
-            Vector3D targetPos = leaderEnt.GetPosition() +
+            Vector3D targetPos = leaderMatrix.Translation +
                 Vector3D.TransformNormal(state.FormationLocalOffset, leaderMatrix.GetOrientation());
 
             Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, targetPos);
             Vector3D leaderVel = (Vector3D)leaderEnt.Physics.LinearVelocity;
+
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetPos);
             double velDiffSq = ((Vector3D)droneGrid.Physics.LinearVelocity - leaderVel).LengthSquared();
 
-            if (distSq > 2500.0)
+            if (distSq > 3600.0)
             {
                 FaceDirection(droneGrid, navTarget - droneGrid.GetPosition());
             }
@@ -754,15 +916,43 @@ namespace MadMod
                 AlignGridToTargetOrientation(droneGrid, leaderMatrix);
             }
 
-            if (distSq <= 25.0 && velDiffSq <= 0.25)
+            bool shouldCoast = IsRootLeaderCoasting(droneGrid);
+
+            if (shouldCoast)
+            {
+                // Once settled into formation slot and matched velocity, kill overrides & dampeners to drift
+                if (distSq <= 225.0 && velDiffSq <= 0.25)
+                {
+                    ReleaseThrusterOverrides(droneGrid);
+                    SetGridDampeners(droneGrid, false);
+
+                    if (!state.IsCoasting)
+                    {
+                        state.IsCoasting = true;
+                        BroadcastFleetSyncToAllClients();
+                        OnFleetStateUpdated?.Invoke();
+                    }
+                    return;
+                }
+            }
+            else if (state.IsCoasting)
+            {
+                // Root leader re-enabled dampeners or entered gravity -> immediately resume powered station-keeping
+                state.IsCoasting = false;
+                SetGridDampeners(droneGrid, true);
+                BroadcastFleetSyncToAllClients();
+                OnFleetStateUpdated?.Invoke();
+            }
+
+            if (!shouldCoast && distSq <= 25.0 && velDiffSq <= 0.16)
             {
                 ReleaseThrusterOverrides(droneGrid);
                 SetGridDampeners(droneGrid, true);
                 return;
             }
 
-            SetGridDampeners(droneGrid, true);
-            FlyGridToTarget(droneGrid, navTarget, leaderVel, maxSpeed: 100.0);
+            SetGridDampeners(droneGrid, false);
+            FlyGridToTarget(droneGrid, navTarget, leaderVel, maxSpeed: 100.0, brakingDecel: 4.5);
         }
 
         private void UpdateSpaceCoastPhysics(IMyCubeGrid droneGrid, DroneState state)
@@ -781,7 +971,8 @@ namespace MadMod
                 return;
             var leaderGrid = leaderEnt as IMyCubeGrid;
             MatrixD leaderMatrix = leaderGrid != null ? GetShipReferenceMatrix(leaderGrid) : leaderEnt.WorldMatrix;
-            Vector3D targetPos = leaderEnt.GetPosition() + Vector3D.TransformNormal(state.FormationLocalOffset, leaderMatrix.GetOrientation());
+            Vector3D targetPos = leaderMatrix.Translation +
+    Vector3D.TransformNormal(state.FormationLocalOffset, leaderMatrix.GetOrientation());
             Vector3D leaderVel = (Vector3D)leaderEnt.Physics.LinearVelocity;
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetPos);
             double velDiffSq = ((Vector3D)droneGrid.Physics.LinearVelocity - leaderVel).LengthSquared();
@@ -930,6 +1121,30 @@ namespace MadMod
 
             return originalTargetPos;
         }
+        private bool IsSameFleetHierarchy(long gridA, long gridB)
+        {
+            if (gridA == 0 || gridB == 0) return false;
+            if (gridA == gridB) return true;
+
+            long rootA = GetRootLeaderId(gridA);
+            long rootB = GetRootLeaderId(gridB);
+            return rootA != 0 && rootA == rootB;
+        }
+
+        private long GetRootLeaderId(long gridId)
+        {
+            long current = gridId;
+            var visited = new HashSet<long>();
+            while (current != 0 && visited.Add(current))
+            {
+                DroneState st;
+                if (_droneStates.TryGetValue(current, out st) && st.LeaderGridId != 0)
+                    current = st.LeaderGridId;
+                else
+                    break;
+            }
+            return current;
+        }
 
         private Vector3D ComputeObstacleAvoidanceDirection(IMyCubeGrid grid, DroneState state, Vector3D vel, double speed, double clearance)
         {
@@ -979,7 +1194,7 @@ namespace MadMod
                     var hitGrid = hit.HitEntity.GetTopMostParent() as IMyCubeGrid;
                     if (hitGrid != null && !hitGrid.MarkedForClose)
                     {
-                        if (!hitGrid.IsSameConstructAs(grid) && hitGrid.EntityId != state.LeaderGridId)
+                        if (!hitGrid.IsSameConstructAs(grid) && !IsSameFleetHierarchy(grid.EntityId, hitGrid.EntityId))
                             isGridObstacle = true;
                     }
                 }
@@ -1028,9 +1243,9 @@ namespace MadMod
             double distance = posError.Length();
 
             Vector3D desiredRelVel = Vector3D.Zero;
-            if (distance > 0.25)
+            if (distance > 1.5)
             {
-                double brakingSpeed = Math.Sqrt(2.0 * brakingDecel * Math.Max(0.0, distance - 1.0));
+                double brakingSpeed = Math.Sqrt(2.0 * brakingDecel * Math.Max(0.0, distance - 1.5));
                 double desiredSpeed = Math.Min(effectiveMaxSpeed, brakingSpeed);
                 desiredRelVel = (posError / distance) * desiredSpeed;
             }
@@ -1043,9 +1258,11 @@ namespace MadMod
             }
 
             Vector3D velError = totalDesiredVel - (Vector3D)grid.Physics.LinearVelocity;
+            if (velError.LengthSquared() < 0.0225 && (targetPos - grid.GetPosition()).LengthSquared() < 9.0)
+                velError = Vector3D.Zero;
 
             Vector3D gravity = (Vector3D)grid.Physics.Gravity;
-            Vector3D desiredAccel = (velError * 2.5) - gravity;
+            Vector3D desiredAccel = (velError * 1.35) - gravity;
             Vector3D requiredWorldForce = desiredAccel * mass;
 
             MatrixD invRot = MatrixD.Transpose(grid.WorldMatrix.GetOrientation());
@@ -1133,19 +1350,24 @@ namespace MadMod
                     break;
                 }
             }
-
-            double thresholdRad = currentlyOverriding ? 0.026 : 0.052;
-            if (totalErrSq < (thresholdRad * thresholdRad))
+            double thresholdRad = currentlyOverriding ? 0.035 : 0.07;
+            double angVelSq = droneGrid.Physics != null ? droneGrid.Physics.AngularVelocity.LengthSquared() : 0f;
+            if (totalErrSq < (thresholdRad * thresholdRad) && angVelSq < 0.0025)
             {
                 if (currentlyOverriding)
                     ReleaseGyroOverrides(droneGrid);
                 return;
             }
 
+            Vector3D worldAngVel = droneGrid.Physics != null ? (Vector3D)droneGrid.Physics.AngularVelocity : Vector3D.Zero;
+            Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invShipRot);
+
+            double kp = 0.70;
+            double kd = 0.85;
             Vector3D shipLocalAngVel = new Vector3D(
-                pitchErr * 1.0,
-                yawErr * 1.0,
-                -rollErr * 1.0
+                (pitchErr * kp) - (localAngVel.X * kd),
+                (yawErr * kp) - (localAngVel.Y * kd),
+                (-rollErr * kp) - (localAngVel.Z * kd)
             );
 
             Vector3D worldAngVelCmd = Vector3D.TransformNormal(shipLocalAngVel, shipMatrix.GetOrientation());
@@ -1159,9 +1381,9 @@ namespace MadMod
                 Vector3D gyroLocal = Vector3D.TransformNormal(worldAngVelCmd, invGyroRot);
 
                 gyro.GyroOverride = true;
-                gyro.Pitch = MathHelper.Clamp((float)(-gyroLocal.X), -1.5f, 1.5f);
-                gyro.Yaw = MathHelper.Clamp((float)(-gyroLocal.Y), -1.5f, 1.5f);
-                gyro.Roll = MathHelper.Clamp((float)(-gyroLocal.Z), -1.5f, 1.5f);
+                gyro.Pitch = MathHelper.Clamp((float)(-gyroLocal.X), -1.0f, 1.0f);
+                gyro.Yaw = MathHelper.Clamp((float)(-gyroLocal.Y), -1.0f, 1.0f);
+                gyro.Roll = MathHelper.Clamp((float)(-gyroLocal.Z), -1.0f, 1.0f);
             }
         }
 
@@ -1207,12 +1429,12 @@ namespace MadMod
             foreach (var b in blocks)
             {
                 var gyro = b.FatBlock as IMyGyro;
-                if (gyro != null && gyro.GyroOverride)
+                if (gyro != null)
                 {
-                    gyro.GyroOverride = false;
                     gyro.Pitch = 0f;
                     gyro.Yaw = 0f;
                     gyro.Roll = 0f;
+                    gyro.GyroOverride = false;
                 }
             }
         }

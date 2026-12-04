@@ -330,26 +330,8 @@ namespace MadMod
                 case NavCommandType.ClearScanData:
                     state.LastScan = new LidarScanRecord();
                     break;
-                case NavCommandType.SendDestinToFleet:
-                    if (state.LastScan != null && state.LastScan.HasData)
-                    {
-                        SendFleetDestinationOrder(grid, DroneOrderType.MoveToDestination, state.LastScan.Position);
-                    }
-                    break;
                 case NavCommandType.ClearFleetDestin:
                     SendFleetDestinationOrder(grid, DroneOrderType.ClearDestination, Vector3D.Zero);
-                    break;
-                case NavCommandType.SetMyDestinFromScan:
-                    if (state.LastScan != null && state.LastScan.HasData && (state.LastScan.HitPosition != Vector3D.Zero || state.LastScan.Position != Vector3D.Zero))
-                    {
-                        state.HasMyDestination = true;
-                        state.MyDestination = state.LastScan.HitPosition != Vector3D.Zero ? state.LastScan.HitPosition : state.LastScan.Position;
-                        state.MyDestinationLabel = state.LastScan.EntityName;
-                    }
-                    else
-                    {
-                        SendChatToPlayer(senderSteamId, "Cannot set destination: Last scan had no valid target position.");
-                    }
                     break;
                 case NavCommandType.SetMyDestinCoords:
                     state.HasMyDestination = true;
@@ -415,6 +397,43 @@ namespace MadMod
                         state.FlightMode = state.FlightMode == SelfFlightMode.Standard ? SelfFlightMode.SingleAxis : SelfFlightMode.Standard;
                     }
                     break;
+                case NavCommandType.SendDestinToFleet:
+                    {
+                        Vector3D fleetTarget = Vector3D.Zero;
+                        if (state.HasMyDestination && state.MyDestination != Vector3D.Zero)
+                        {
+                            fleetTarget = state.MyDestination;
+                        }
+                        else if (state.LastScan != null && state.LastScan.HasData)
+                        {
+                            fleetTarget = state.LastScan.HitPosition != Vector3D.Zero
+                                ? state.LastScan.HitPosition
+                                : state.LastScan.Position;
+                        }
+
+                        if (fleetTarget != Vector3D.Zero)
+                        {
+                            SendFleetDestinationOrder(grid, DroneOrderType.MoveToDestination, fleetTarget);
+                        }
+                        else
+                        {
+                            SendChatToPlayer(senderSteamId, "Cannot Send Destin: No valid scan contact or target destination set.");
+                        }
+                    }
+                    break;
+                case NavCommandType.SetMyDestinFromScan:
+                    if (state.LastScan != null && state.LastScan.HasData && (state.LastScan.HitPosition != Vector3D.Zero || state.LastScan.Position != Vector3D.Zero))
+                    {
+                        state.HasMyDestination = true;
+                        state.MyDestination = state.LastScan.HitPosition != Vector3D.Zero ? state.LastScan.HitPosition : state.LastScan.Position;
+                        state.MyDestinationLabel = state.LastScan.EntityName;
+                    }
+                    else
+                    {
+                        SendChatToPlayer(senderSteamId, "Cannot Set My Destin: No valid Lidar scan contact.");
+                    }
+                    break;
+
             }
             BroadcastNavSync();
         }
