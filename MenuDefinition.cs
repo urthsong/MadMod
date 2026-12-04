@@ -82,11 +82,20 @@ namespace MadMod
                 MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Type '/madmod shipstandoff 175' in chat to save any custom standoff for this ship.");
             }));
 
+            string alignLabel = (navState != null && navState.IsAligningToTarget)
+    ? "Align To [ALIGNING]"
+    : "Align To";
+
+    string flightModeLabel = (navState != null && navState.FlightMode == SelfFlightMode.SingleAxis)
+    ? "Flight Mode: Single-Axis"
+    : "Flight Mode: Standard";
+
+
             var navSubMenu = new List<MenuItem>()
             {
                 new MenuItem("Lidar", lidarSubMenu),
-                new MenuItem("Align To", DoNothing),
-                new MenuItem("Toggle Flight Mode", DoNothing),
+                new MenuItem(alignLabel,() => SendNavCmd(grid.EntityId, NavCommandType.ToggleAlignTo)), 
+                new MenuItem(flightModeLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleFlightMode)),
                 new MenuItem("Set Target", BuildSetMyDestinSubMenu(grid, navState)),
                 new MenuItem(moveLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleSelfMove)),
                 new MenuItem(standoffMenuLabel, standoffSubMenu),

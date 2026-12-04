@@ -18,8 +18,12 @@ namespace MadMod
         ClearMyDestin = 9,
         ToggleSelfMove = 10,
         RequestNavSync = 11,
-        SetGridStandoffOverride = 12
+        SetGridStandoffOverride = 12,
+        ToggleAlignTo = 13,
+        ToggleFlightMode = 14
     }
+
+    public enum SelfFlightMode : byte { Standard = 0, SingleAxis = 1 }
 
     [ProtoContract]
     public class NavCommandPacket
@@ -109,6 +113,10 @@ namespace MadMod
 
         [ProtoMember(10)]
         public double StandoffOverrideMeters;
+
+        [ProtoMember(11)] 
+        public bool IsAligningToTarget;
+        [ProtoMember(12)] public SelfFlightMode FlightMode;
     }
 
     [ProtoContract]
@@ -132,6 +140,8 @@ namespace MadMod
         public Vector3D CachedAvoidanceDir;
         public int AvoidanceExpireTick;
         public double StandoffOverrideMeters;
+        public bool IsAligningToTarget;
+        public SelfFlightMode FlightMode;
     }
     public class PlayerShipStandoffEntry
     {
