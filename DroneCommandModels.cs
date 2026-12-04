@@ -27,7 +27,7 @@ namespace MadMod
         ClearHomePosition = 17,
         AddPatrolWaypoint = 18,
         ClearPatrolWaypoints = 19,
-        MoveToDestination = 20, 
+        MoveToDestination = 20,
         ClearDestination = 21
     }
 
@@ -89,6 +89,11 @@ namespace MadMod
         [ProtoMember(9)]
         public float HullIntegrityPercent;
 
+        [ProtoMember(10)]
+        public bool IsAntennaOffline;
+
+        [ProtoMember(11)]
+        public bool IsCoasting;
     }
 
     [ProtoContract]
@@ -115,6 +120,8 @@ namespace MadMod
         public DroneOrderType PreCombatOrder;
         public Vector3D TargetDestination;
         public bool HasTargetDestination;
+        public bool IsAntennaOffline;
+        public bool IsCoasting;
 
         [XmlIgnore]
         public Vector3D CachedAvoidanceOffset;

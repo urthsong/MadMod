@@ -60,30 +60,36 @@ MadMod brings interactive LCD/Cockpit menus, long-range Lidar raycast targeting,
 
 1. Open the terminal of a cockpit or LCD panel and select Scripts under Content.
 2. Choose MadMod Custom Menu from the script list.
-3. Bind your cockpit toolbar actions (Up, Down, Select, Back) to navigate the menu tree.
+3. Bind your cockpit toolbar actions (Up, Down, Select, Back, Reset) to navigate the menu tree.
+- **Up** *Moves up one menu item*
+- **Down** *Moves down one menu item*
+- **Select** *Selects menu item action*
+- **Back** *Moves to previous menu*
+- **Reset** *Moves to MAIN MENU*
 
 **Lidar Scanning & Self-Ship Autopilot**
 
-1. Open Nav -> Lidar -> Select Scan Camera and pick a camera on your ship.
-2. Choose Set Scan Range (1,000 m up to 50,000 m) and select Scan.
-3. Once a contact appears in the menu readout, select Set My Destin -> From Last Scan (or choose any HUD GPS marker under Nav -> Set Target).
-4. (Optional) Open Nav -> Ship Standoff to save a custom stopping distance for your current ship.
+1. Open Nav -> Lidar -> **Select Scan Camera** and pick a camera on your ship.  Make sure camera is not behind a window.
+2. Choose **Set Scan Range** (1,000 m up to 50,000 m) and select **Scan**.
+3. Once a contact appears in the menu readout, select **Set My Destin** -> From Last Scan (or choose any HUD GPS marker under Nav -> **Set Target**).
+4. (Optional) Open Nav -> **Ship Standoff** to save a custom stopping distance for your current ship.
 5. Open Nav and select:
-        - Align To to point your nose at the target without moving.
-        - Toggle Flight Mode to switch between Flight Mode: Standard and Flight Mode: Single-Axis.
-        - Move to engage autopilot (select Move again at any time to cancel and release overrides).
+        - **Align To** to point your nose at the target without moving.
+        - **Toggle Flight Mode** to switch between Flight Mode: ***Standard*** and Flight Mode: ***Single-Axis***.
+        - **Move** to engage autopilot (select **Move** again at any time to cancel and release overrides).
 
 **Commanding a Drone Squadron**
 
-1. Open Drones -> Drone Network to view all reachable friendly ships and inspect their Telemetry (Range, Speed, Battery %, Hydrogen %, Hull Integrity %).
-2. Select a ship and choose Assign Leader (This Ship).
-3. Use Formation Presets (V-Wedge, Line Abreast, Column, Echelon Right) or position drones manually and choose Set Formation Offset.
+1. Open **Drones** -> **Drone Network** to view all reachable friendly ships and inspect their Telemetry (Range, Speed, Battery %, Hydrogen %, Hull Integrity %).
+2. Select a ship and choose **Assign Leader**, then select the ship to assign as leader.
+3. Use Formation Presets (V-Wedge, Line Abreast, Column, Echelon Right) or position drones manually and choose **Set Formation Offset**.
 4. Issue fleet-wide or per-ship orders from the Drones menu:
-        - Follow Leader / Stop Follow
-        - Coast (Space): Matches leader velocity in zero-G and disables dampeners to save fuel/power.
-        - Set Home Position / Return Home: Parks drones in a collision-free radial ring around your home coordinate.
-        - Add Patrol Waypoint / Patrol: Cycles drones continuously through recorded GPS waypoints.
-        - Lidar -> Send Destin / Clear Destin: Dispatches your scanned Lidar target directly to all assigned drones.
+        - **Follow Leader** / **Stop Follow**
+        - **Set Home Position** / **Return Home**: Parks drones in a collision-free radial ring around your home coordinate.
+        - **Add Patrol Waypoint** / **Patrol**: Cycles drones continuously through recorded GPS waypoints.
+        - Lidar -> **Send Destin** / **Clear Destin**: Dispatches your scanned Lidar target directly to all assigned drones.
+5. In the Drones menu you can also select **Assign All  Reachable** to assign all drones to your main ship.
+6. Whenever a leader turns dampners off the followers will too.  This allows coasting.  Drones will still make adjustments when they stray too far off the path.
 
 **Chat Commands**
 
