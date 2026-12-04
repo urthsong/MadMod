@@ -219,6 +219,7 @@ namespace MadMod
                             st.MyDestinationLabel = e.MyDestinationLabel;
                             st.IsSelfMoving = e.IsSelfMoving;
                             st.StandoffOverrideMeters = e.StandoffOverrideMeters;
+                            st.IsAligningToTarget = e.IsAligningToTarget;
                         }
                     }
                     OnNavStateUpdated?.Invoke();
@@ -247,7 +248,8 @@ namespace MadMod
                     MyDestination = s.MyDestination,
                     MyDestinationLabel = s.MyDestinationLabel,
                     IsSelfMoving = s.IsSelfMoving,
-                    StandoffOverrideMeters = s.StandoffOverrideMeters
+                    StandoffOverrideMeters = s.StandoffOverrideMeters,
+                    IsAligningToTarget = s.IsAligningToTarget
                 });
             }
 
@@ -360,6 +362,7 @@ namespace MadMod
                     state.HasMyDestination = false;
                     state.MyDestination = Vector3D.Zero;
                     state.MyDestinationLabel = "";
+                    state.IsAligningToTarget = false;
                     if (state.IsSelfMoving)
                     {
                         state.IsSelfMoving = false;
@@ -367,6 +370,7 @@ namespace MadMod
                     }
                     break;
                 case NavCommandType.ToggleSelfMove:
+                    state.IsAligningToTarget = false;
                     if (!state.IsSelfMoving)
                     {
                         if (!state.HasMyDestination)
@@ -385,7 +389,32 @@ namespace MadMod
                 case NavCommandType.SetGridStandoffOverride:
                     state.StandoffOverrideMeters = cmd.StandoffOverrideMeters > 0.0 ? cmd.StandoffOverrideMeters : 0.0;
                     break;
-
+                case NavCommandType.ToggleAlignTo:
+                    if (!state.IsAligningToTarget)
+                    {
+                        if (!state.HasMyDestination)
+                        {
+                            SendChatToPlayer(senderSteamId, "Cannot Align: No destination set (use Set My Destin).");
+                            return;
+                        }
+                        if (state.IsSelfMoving)
+                        {
+                            state.IsSelfMoving = false;
+                            ReleaseSelfShipOverrides(grid);
+                        }
+                        state.IsAligningToTarget = true;
+                    }
+                    else
+                    {
+                        state.IsAligningToTarget = false;
+                        ReleaseSelfShipOverrides(grid);
+                    }
+                    break;
+                case NavCommandType.ToggleFlightMode:
+                    {
+                        state.FlightMode = state.FlightMode == SelfFlightMode.Standard ? SelfFlightMode.SingleAxis : SelfFlightMode.Standard;
+                    }
+                    break;
             }
             BroadcastNavSync();
         }
@@ -457,6 +486,133 @@ namespace MadMod
             };
             GridCommsSession.Instance.TrySendMessage(antennas[0], DroneFleetController.DroneCommandChannel, netWrapper);
         }
+
+        private void UpdateSelfShipAlignTo(IMyCubeGrid grid, GridNavState state)
+        {
+            if (!state.HasMyDestination)
+            {
+                state.IsAligningToTarget = false;
+                ReleaseSelfShipOverrides(grid);
+                BroadcastNavSync();
+                return;
+            }
+
+            Vector3D toTarget = state.MyDestination - grid.GetPosition();
+            if (toTarget.LengthSquared() < 1.0)
+            {
+                state.IsAligningToTarget = false;
+                ReleaseSelfShipOverrides(grid);
+                BroadcastNavSync();
+                return;
+            }
+
+            MatrixD shipMatrix = GetSelfReferenceMatrix(grid);
+            Vector3D localFwd = Vector3D.TransformNormal(Vector3D.Normalize(toTarget), MatrixD.Transpose(shipMatrix.GetOrientation()));
+            double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z);
+            double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
+
+            double angVelSq = grid.Physics != null ? grid.Physics.AngularVelocity.LengthSquared() : 0f;
+
+            // Within ~1.0 degree AND angular rotation settled (< 0.03 rad/s): zero all gyros and finish
+            if ((pitchErr * pitchErr + yawErr * yawErr) < 0.0003 && angVelSq < 0.0009)
+            {
+                state.IsAligningToTarget = false;
+                ReleaseSelfShipOverrides(grid);
+                BroadcastNavSync();
+                return;
+            }
+
+            AlignSelfNoseToDirection(grid, toTarget);
+        }
+
+        private void AlignSelfNoseToDirection(IMyCubeGrid grid, Vector3D worldDir)
+        {
+            if (worldDir.LengthSquared() < 1.0) return;
+
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts == null) return;
+
+            var gyros = new List<IMyGyro>();
+            gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid && g.IsFunctional);
+            if (gyros.Count == 0) return;
+
+            MatrixD shipMatrix = GetSelfReferenceMatrix(grid);
+            MatrixD invShipRot = MatrixD.Transpose(shipMatrix.GetOrientation());
+
+            Vector3D localFwd = Vector3D.TransformNormal(Vector3D.Normalize(worldDir), invShipRot);
+            double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z);
+            double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
+
+            // Current angular velocity in ship-local space so we actively brake rotation as error -> 0
+            Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
+            Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invShipRot);
+
+            // PD controller: proportional pull toward target minus derivative angular velocity braking
+            double kp = 0.65;
+            double kd = 0.85;
+            double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
+            double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
+            double cmdRoll = -localAngVel.Z * kd;
+
+            Vector3D worldCmd = Vector3D.TransformNormal(new Vector3D(cmdPitch, cmdYaw, cmdRoll), shipMatrix.GetOrientation());
+
+            for (int i = 0; i < gyros.Count; i++)
+            {
+                var g = gyros[i];
+                if (!g.Enabled) continue;
+
+                Vector3D gl = Vector3D.TransformNormal(worldCmd, MatrixD.Transpose(g.WorldMatrix.GetOrientation()));
+                g.GyroOverride = true;
+                g.Pitch = MathHelper.Clamp((float)(-gl.X), -1.0f, 1.0f);
+                g.Yaw = MathHelper.Clamp((float)(-gl.Y), -1.0f, 1.0f);
+                g.Roll = MathHelper.Clamp((float)(-gl.Z), -1.0f, 1.0f);
+            }
+        }
+
+        private MatrixD GetSelfReferenceMatrix(IMyCubeGrid grid)
+        {
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts != null)
+            {
+                var ctrls = new List<IMyShipController>();
+                gts.GetBlocksOfType(ctrls, c => c.CubeGrid == grid && c.IsFunctional);
+                if (ctrls.Count > 0)
+                {
+                    for (int i = 0; i < ctrls.Count; i++)
+                    {
+                        if (ctrls[i].IsMainCockpit)
+                            return ctrls[i].WorldMatrix;
+                    }
+                    return ctrls[0].WorldMatrix;
+                }
+            }
+            return grid.WorldMatrix;
+        }
+
+        private void ReleaseSelfShipOverrides(IMyCubeGrid grid)
+        {
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts != null)
+            {
+                var thrusters = new List<IMyThrust>();
+                gts.GetBlocksOfType(thrusters, t => t.CubeGrid == grid);
+                for (int i = 0; i < thrusters.Count; i++)
+                {
+                    thrusters[i].ThrustOverridePercentage = 0f;
+                }
+
+                var gyros = new List<IMyGyro>();
+                gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid);
+                for (int i = 0; i < gyros.Count; i++)
+                {
+                    gyros[i].Pitch = 0f;
+                    gyros[i].Yaw = 0f;
+                    gyros[i].Roll = 0f;
+                    gyros[i].GyroOverride = false;
+                }
+            }
+        }
+
         // --- 60 Hz Self-Ship Autopilot Loop & Periodic Camera Charge Sync ---
         public override void UpdateAfterSimulation()
         {
@@ -467,14 +623,20 @@ namespace MadMod
             foreach (var kvp in _navStates)
             {
                 var state = kvp.Value;
-                if (!state.IsSelfMoving) continue;
+                if (!state.IsSelfMoving && !state.IsAligningToTarget) continue;
+
                 var grid = MyAPIGateway.Entities.GetEntityById(state.GridEntityId) as IMyCubeGrid;
                 if (grid == null || grid.MarkedForClose || grid.Physics == null || grid.IsStatic)
                 {
                     state.IsSelfMoving = false;
+                    state.IsAligningToTarget = false;
                     continue;
                 }
-                UpdateSelfShipAutopilot(grid, state);
+
+                if (state.IsSelfMoving)
+                    UpdateSelfShipAutopilot(grid, state);
+                else if (state.IsAligningToTarget)
+                    UpdateSelfShipAlignTo(grid, state);
             }
             if (syncTick)
             {
@@ -482,8 +644,16 @@ namespace MadMod
             }
         }
 
+
+
         private void UpdateSelfShipAutopilot(IMyCubeGrid grid, GridNavState state)
         {
+            if (state.FlightMode == SelfFlightMode.SingleAxis)
+            {
+                UpdateSelfShipSingleAxisAutopilot(grid, state);
+                return;
+            }
+
             if (!state.HasMyDestination)
             {
                 state.IsSelfMoving = false;
@@ -546,6 +716,250 @@ namespace MadMod
             ApplySelfLocalThrust(grid, localForce);
             if (distSq > (arrivalRadius * arrivalRadius))
                 AlignSelfNoseToDirection(grid, posError);
+        }
+
+        private void UpdateSelfShipSingleAxisAutopilot(IMyCubeGrid grid, GridNavState state)
+        {
+            if (!state.HasMyDestination)
+            {
+                state.IsSelfMoving = false;
+                state.CachedAvoidanceDir = Vector3D.Zero;
+                ReleaseSelfShipOverrides(grid);
+                SetSelfDampeners(grid, true);
+                BroadcastNavSync();
+                return;
+            }
+
+            Vector3D target = state.MyDestination;
+            bool isOverridden;
+            double standoff = GetEffectiveStandoffForGrid(grid.EntityId, out isOverridden);
+            double arrivalRadius = Math.Max(25.0, standoff);
+
+            double distSq = Vector3D.DistanceSquared(grid.GetPosition(), target);
+            float speedSq = grid.Physics.LinearVelocity.LengthSquared();
+
+            // Arrived within standoff radius and slowed below 1.5 m/s -> stop cleanly and re-enable dampeners
+            if (distSq <= (arrivalRadius * arrivalRadius) && speedSq <= 2.25f)
+            {
+                state.IsSelfMoving = false;
+                state.CachedAvoidanceDir = Vector3D.Zero;
+                ReleaseSelfShipOverrides(grid);
+                SetSelfDampeners(grid, true);
+                BroadcastNavSync();
+                return;
+            }
+
+            // Disable vanilla dampeners so opposing thrusters don't fight single-axis flight
+            SetSelfDampeners(grid, false);
+
+            // Detect dominant thrust axis & max thrust
+            Vector3D localThrustDir;
+            float maxAxisThrustNewtons;
+            List<IMyThrust> primaryThrusters = GetSelfDominantAxisThrusters(grid, out localThrustDir, out maxAxisThrustNewtons);
+            if (primaryThrusters.Count == 0 || maxAxisThrustNewtons <= 0f)
+                return;
+
+            Vector3D worldThrustAccelDir = Vector3D.TransformNormal(localThrustDir, grid.WorldMatrix.GetOrientation());
+            if (worldThrustAccelDir.LengthSquared() < 1e-6) return;
+            worldThrustAccelDir.Normalize();
+
+            double maxSpeed = 100.0;
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts != null)
+            {
+                var remotes = new List<IMyRemoteControl>();
+                gts.GetBlocksOfType(remotes, r => r.CubeGrid == grid && r.IsFunctional);
+                if (remotes.Count > 0 && remotes[0].SpeedLimit > 0f)
+                    maxSpeed = remotes[0].SpeedLimit;
+            }
+
+            // Obstacle-aware target (reuses your wide-arc asteroid avoidance)
+            Vector3D navTarget = GetSelfNavigationTarget(grid, state, target);
+            Vector3D pos = grid.GetPosition();
+            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
+            double speed = vel.Length();
+
+            Vector3D toNav = navTarget - pos;
+            double distToNav = toNav.Length();
+            Vector3D dirToNav = distToNav > 0.01 ? (toNav / distToNav) : worldThrustAccelDir;
+
+            double remainingDist = (navTarget == target) ? (distToNav - arrivalRadius) : distToNav;
+
+            Vector3D gravity = (Vector3D)grid.Physics.Gravity;
+            double maxAccel = Math.Max(0.5, (maxAxisThrustNewtons / grid.Physics.Mass) - gravity.Length());
+
+            // Kinematic stopping distance with 1.35x safety margin for large-ship flip time
+            double closingSpeed = Math.Max(0.0, Vector3D.Dot(vel, dirToNav));
+            double stoppingDist = ((closingSpeed * closingSpeed) / (2.0 * maxAccel)) * 1.35;
+
+            Vector3D desiredThrustDir;
+            float throttle = 0f;
+
+            if (navTarget == target && (remainingDist <= stoppingDist || remainingDist <= 0.0))
+            {
+                // FLIP-AND-BURN BRAKING PHASE: point main thrust opposite current velocity
+                if (speed > 0.25)
+                {
+                    Vector3D brakeAccel = (-vel * 1.5) - gravity;
+                    desiredThrustDir = Vector3D.Normalize(brakeAccel);
+                    throttle = MathHelper.Clamp((float)(brakeAccel.Length() / maxAccel), 0.05f, 1.0f);
+                }
+                else
+                {
+                    desiredThrustDir = dirToNav;
+                    throttle = 0f;
+                }
+            }
+            else
+            {
+                // ACCELERATION / CRUISE PHASE: cancel lateral drift + accelerate toward navTarget
+                double approachSpeed = (navTarget == target)
+                    ? Math.Min(maxSpeed, Math.Sqrt(2.0 * (maxAccel / 1.35) * Math.Max(1.0, remainingDist)))
+                    : maxSpeed;
+
+                Vector3D desiredVel = dirToNav * approachSpeed;
+                Vector3D velError = desiredVel - vel;
+
+                if (velError.LengthSquared() > 0.25)
+                {
+                    desiredThrustDir = Vector3D.Normalize(velError - gravity);
+                    throttle = MathHelper.Clamp((float)(velError.Length() / maxAccel), 0f, 1.0f);
+                }
+                else
+                {
+                    desiredThrustDir = dirToNav;
+                    throttle = 0f;
+                }
+            }
+
+            // PD-damped rotation so the dominant thrust vector aligns with desiredThrustDir without overshoot
+            double alignDot = Vector3D.Dot(worldThrustAccelDir, desiredThrustDir);
+            AlignSelfThrustAxisToDirection(grid, worldThrustAccelDir, desiredThrustDir);
+
+            // Only fire primary thrusters once pointed within ~16 degrees (dot > 0.96)
+            float appliedOverride = (alignDot > 0.96 && throttle > 0.01f) ? throttle : 0f;
+            SetSelfPrimaryThrustOverride(grid, primaryThrusters, appliedOverride);
+        }
+
+        private List<IMyThrust> GetSelfDominantAxisThrusters(IMyCubeGrid grid, out Vector3D bestLocalAccelDir, out float bestAxisThrust)
+        {
+            var allThrusters = new List<IMyThrust>();
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts != null)
+                gts.GetBlocksOfType(allThrusters, t => t.CubeGrid == grid && t.IsFunctional && t.Enabled);
+
+            Vector3I[] cardinalDirs = new[]
+            {
+                Vector3I.Forward, Vector3I.Backward,
+                Vector3I.Up, Vector3I.Down,
+                Vector3I.Left, Vector3I.Right
+            };
+
+            float[] dirThrust = new float[6];
+            for (int i = 0; i < allThrusters.Count; i++)
+            {
+                Vector3I accelDir = -Base6Directions.GetIntVector(allThrusters[i].Orientation.Forward);
+                for (int d = 0; d < 6; d++)
+                {
+                    if (cardinalDirs[d] == accelDir)
+                    {
+                        dirThrust[d] += allThrusters[i].MaxEffectiveThrust;
+                        break;
+                    }
+                }
+            }
+
+            int bestIdx = 0;
+            bestAxisThrust = 0f;
+            for (int d = 0; d < 6; d++)
+            {
+                if (dirThrust[d] > bestAxisThrust)
+                {
+                    bestAxisThrust = dirThrust[d];
+                    bestIdx = d;
+                }
+            }
+
+            Vector3I winningDir = cardinalDirs[bestIdx];
+            bestLocalAccelDir = new Vector3D(winningDir.X, winningDir.Y, winningDir.Z);
+
+            var result = new List<IMyThrust>();
+            for (int i = 0; i < allThrusters.Count; i++)
+            {
+                Vector3I accelDir = -Base6Directions.GetIntVector(allThrusters[i].Orientation.Forward);
+                if (accelDir == winningDir)
+                    result.Add(allThrusters[i]);
+            }
+            return result;
+        }
+
+        private void SetSelfPrimaryThrustOverride(IMyCubeGrid grid, List<IMyThrust> primaryThrusters, float overridePercent)
+        {
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts == null) return;
+
+            var allThrusters = new List<IMyThrust>();
+            gts.GetBlocksOfType(allThrusters, t => t.CubeGrid == grid);
+            for (int i = 0; i < allThrusters.Count; i++)
+                allThrusters[i].ThrustOverridePercentage = 0f;
+
+            for (int i = 0; i < primaryThrusters.Count; i++)
+                primaryThrusters[i].ThrustOverridePercentage = overridePercent;
+        }
+
+        private void AlignSelfThrustAxisToDirection(IMyCubeGrid grid, Vector3D currentWorldThrustDir, Vector3D desiredWorldThrustDir)
+        {
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts == null) return;
+
+            var gyros = new List<IMyGyro>();
+            gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid && g.IsFunctional);
+            if (gyros.Count == 0) return;
+
+            Vector3D refUp = grid.WorldMatrix.Up;
+            if (Math.Abs(Vector3D.Dot(currentWorldThrustDir, refUp)) > 0.95)
+                refUp = grid.WorldMatrix.Right;
+
+            MatrixD refMatrix = MatrixD.CreateWorld(grid.GetPosition(), currentWorldThrustDir, refUp);
+            MatrixD invRefRot = MatrixD.Transpose(refMatrix.GetOrientation());
+
+            Vector3D localTarget = Vector3D.TransformNormal(desiredWorldThrustDir, invRefRot);
+            double pitchErr = Math.Atan2(localTarget.Y, -localTarget.Z);
+            double yawErr = Math.Atan2(-localTarget.X, -localTarget.Z);
+
+            Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
+            Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invRefRot);
+
+            double kp = 0.65;
+            double kd = 0.85;
+            double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
+            double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
+            double cmdRoll = -localAngVel.Z * kd;
+
+            Vector3D worldCmd = Vector3D.TransformNormal(new Vector3D(cmdPitch, cmdYaw, cmdRoll), refMatrix.GetOrientation());
+
+            for (int i = 0; i < gyros.Count; i++)
+            {
+                var g = gyros[i];
+                if (!g.Enabled) continue;
+                Vector3D gl = Vector3D.TransformNormal(worldCmd, MatrixD.Transpose(g.WorldMatrix.GetOrientation()));
+                g.GyroOverride = true;
+                g.Pitch = MathHelper.Clamp((float)(-gl.X), -1.0f, 1.0f);
+                g.Yaw = MathHelper.Clamp((float)(-gl.Y), -1.0f, 1.0f);
+                g.Roll = MathHelper.Clamp((float)(-gl.Z), -1.0f, 1.0f);
+            }
+        }
+        private void SetSelfDampeners(IMyCubeGrid grid, bool enabled)
+        {
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts == null) return;
+            var ctrls = new List<IMyShipController>();
+            gts.GetBlocksOfType(ctrls, c => c.CubeGrid == grid && c.IsFunctional);
+            for (int i = 0; i < ctrls.Count; i++)
+            {
+                if (ctrls[i].DampenersOverride != enabled)
+                    ctrls[i].DampenersOverride = enabled;
+            }
         }
 
         private Vector3D GetSelfNavigationTarget(IMyCubeGrid grid, GridNavState state, Vector3D originalTargetPos)
@@ -707,56 +1121,6 @@ namespace MadMod
                 else if (push.Z > 0.5 && localForce.Z > 0 && maxB > 0) pct = MathHelper.Clamp((float)(localForce.Z / maxB), 0f, 1f);
                 else if (push.Z < -0.5 && localForce.Z < 0 && maxF > 0) pct = MathHelper.Clamp((float)(-localForce.Z / maxF), 0f, 1f);
                 t.ThrustOverridePercentage = pct;
-            }
-        }
-        private void AlignSelfNoseToDirection(IMyCubeGrid grid, Vector3D worldDir)
-        {
-            if (worldDir.LengthSquared() < 1.0) return;
-            var blocks = new List<IMySlimBlock>();
-            grid.GetBlocks(blocks, b => b.FatBlock is IMyGyro && b.FatBlock.IsFunctional);
-            if (blocks.Count == 0) return;
-            MatrixD shipMatrix = grid.WorldMatrix;
-            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
-            if (gts != null)
-            {
-                var ctrls = new List<IMyShipController>();
-                gts.GetBlocksOfType(ctrls, c => c.CubeGrid == grid && c.IsFunctional);
-                if (ctrls.Count > 0) shipMatrix = ctrls[0].WorldMatrix;
-            }
-            Vector3D localFwd = Vector3D.TransformNormal(Vector3D.Normalize(worldDir), MatrixD.Transpose(shipMatrix.GetOrientation()));
-            double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z);
-            double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
-            if ((pitchErr * pitchErr + yawErr * yawErr) < 0.0007)
-            {
-                foreach (var b in blocks)
-                {
-                    var g = b.FatBlock as IMyGyro;
-                    if (g != null && g.GyroOverride) { g.GyroOverride = false; g.Pitch = 0f; g.Yaw = 0f; g.Roll = 0f; }
-                }
-                return;
-            }
-            Vector3D worldCmd = Vector3D.TransformNormal(new Vector3D(pitchErr, yawErr, 0), shipMatrix.GetOrientation());
-            foreach (var b in blocks)
-            {
-                var g = b.FatBlock as IMyGyro;
-                if (g == null || !g.Enabled) continue;
-                Vector3D gl = Vector3D.TransformNormal(worldCmd, MatrixD.Transpose(g.WorldMatrix.GetOrientation()));
-                g.GyroOverride = true;
-                g.Pitch = MathHelper.Clamp((float)(-gl.X), -1.5f, 1.5f);
-                g.Yaw = MathHelper.Clamp((float)(-gl.Y), -1.5f, 1.5f);
-                g.Roll = MathHelper.Clamp((float)(-gl.Z), -1.5f, 1.5f);
-            }
-        }
-        private void ReleaseSelfShipOverrides(IMyCubeGrid grid)
-        {
-            var blocks = new List<IMySlimBlock>();
-            grid.GetBlocks(blocks, b => b.FatBlock is IMyThrust || b.FatBlock is IMyGyro);
-            foreach (var b in blocks)
-            {
-                var t = b.FatBlock as IMyThrust;
-                if (t != null && t.ThrustOverridePercentage > 0f) t.ThrustOverridePercentage = 0f;
-                var g = b.FatBlock as IMyGyro;
-                if (g != null && g.GyroOverride) { g.GyroOverride = false; g.Pitch = 0f; g.Yaw = 0f; g.Roll = 0f; }
             }
         }
         private void SendChatToPlayer(ulong steamId, string msg)
