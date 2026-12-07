@@ -1524,6 +1524,13 @@ namespace MadMod
         // =====================================================================
         // COMBAT OVERRIDE AUTO-RESUME (USES AI OFFENSIVE / DEFENSIVE WHEN ARMED)
         // =====================================================================
+        private bool IsAiBehaviorActive(IMyFunctionalBlock block)
+        {
+            if (block == null || !block.IsWorking) return false;
+            if (block.GetProperty("ActivateBehavior") != null)
+                return block.GetValueBool("ActivateBehavior");
+            return false;
+        }
 
         private void CheckCombatOverrideAndAutoResume(IMyCubeGrid droneGrid, DroneState state)
         {
@@ -1531,9 +1538,9 @@ namespace MadMod
                 return;
             var offensive = GetFirstFunctionalBlock<IMyOffensiveCombatBlock>(droneGrid);
             var defensive = GetFirstFunctionalBlock<IMyDefensiveCombatBlock>(droneGrid);
-            IMyFunctionalBlock armedCombatBlock = (offensive != null && offensive.Enabled) ? (IMyFunctionalBlock)offensive
-            : (defensive != null && defensive.Enabled) ? (IMyFunctionalBlock)defensive
-            : null;
+            IMyFunctionalBlock armedCombatBlock = IsAiBehaviorActive(offensive) ? (IMyFunctionalBlock)offensive
+    : IsAiBehaviorActive(defensive) ? (IMyFunctionalBlock)defensive
+    : null;
             if (armedCombatBlock == null)
                 return;
             long ownerId = droneGrid.BigOwners[0];
@@ -1692,9 +1699,19 @@ namespace MadMod
         private void SetAiBlockState(IMyFunctionalBlock block, bool active)
         {
             if (block == null) return;
-            block.Enabled = active;
+
+            if (active && !block.Enabled)
+                block.Enabled = true;
+
             if (block.GetProperty("ActivateBehavior") != null)
+            {
                 block.SetValueBool("ActivateBehavior", active);
+            }
+            else
+            {
+                var action = block.GetActionWithName(active ? "ActivateBehavior_On" : "ActivateBehavior_Off");
+                action?.Apply(block);
+            }
         }
 
         private T GetFirstFunctionalBlock<T>(IMyCubeGrid grid) where T : class, IMyTerminalBlock
@@ -1803,6 +1820,16 @@ namespace MadMod
             integrityPct = totalBlocks > 0 ? ((float)functionalBlocks / totalBlocks) * 100f : 100f;
         }
 
+        public bool HasSubordinates(long leaderGridId)
+        {
+            if (leaderGridId == 0) return false;
+            foreach (var kvp in _droneStates)
+            {
+                if (kvp.Value.LeaderGridId == leaderGridId)
+                    return true;
+            }
+            return false;
+        }
         public DroneState GetDroneState(long gridId)
         {
             DroneState s;
