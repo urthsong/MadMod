@@ -8,33 +8,17 @@
 Use chat command ***/madmod help*** for quick summary of commands.<br>
 Use ***/madmod show*** for value of configuration properties.
 
-#### **Key Features of this mod**
-- Supports single player and multi-player.
-- Allows a ship to follow another ship with or without a player.
-- Fleet management.
-- Basic collision detection and avoidance.
-- Movement control options.
-- Enhanced GPS management.  Lidar features include scan camera status, scan data display, scan range control and more.
-- Emulates the communication network used by the programmable block and simulates speed of light delays.
-- Telemetry
-- Integration with AI offensive and defensive components.
-- Per ship parking standoff configuration.
-- Chat capable user/admin editable mod configuration.
-- Menu driven.
-- Minimal ship requirements for use (i.e. ships needs at least one working antenna, but should have a camera and either a remote control or cockpit/control station).
-- Two modes of flight: a standard setup that uses thrusters configured in each block direction, and a missile mode setup that allows flight with one or more thrusters all pointing in one direction (perfect for missile flight or handling situations where standard flight thrusters are damaged).
-
-#### **Detaild Description**
+#### **Detailed Description**
 MadMod brings interactive LCD/Cockpit menus, long-range Lidar raycast targeting, dual-mode autopilot (6-Axis Standard & Single-Axis Flip-and-Burn), and autonomous drone squadron management to Space Engineers.
 
 **Key Features**
 
 - Cockpit & LCD Menu System: Navigate hierarchical menus directly on any LCD panel or cockpit screen without leaving your seat.
 - Lidar Raycast Targeting: Use onboard cameras to scan distant asteroids, ships, and stations—retrieving live contact names, faction relationships, distance, velocity, and coordinates.
-- Dual-Mode Self-Ship Autopilot:
-        - Standard Mode (6-Axis): Smoothly accelerates and brakes using all directional thrusters while automatically compensating for planetary gravity.
-        - Single-Axis Mode (Flip-and-Burn): Automatically detects your ship's strongest thrust axis, turns off inertial dampeners, accelerates prograde, and flips retrograde to brake—ideal for large capital ships or main-drive vessels.
-- PD-Damped Align To: Rotates your ship's nose smoothly onto your destination coordinate without overshoot, then resets all gyro overrides cleanly to zero.
+- Dual-Mode Self-Ship Autopilot:<br>
+1. ***Standard Mode*** (6-Axis): Smoothly accelerates and brakes using all directional thrusters while automatically compensating for planetary gravity.
+2. ***Single-Axis Mode*** (Flip-and-Burn): Automatically detects your ship's strongest thrust axis, turns off inertial dampeners, accelerates prograde, and flips retrograde to brake—ideal for large capital ships or main-drive vessels.
+- Proportional Derivative (PD) Damped Align To: Rotates your ship's nose smoothly onto your destination coordinate without overshoot, then resets all gyro overrides cleanly to zero.
 - Wide-Arc Obstacle Avoidance: Uses staggered 5-ray forward/lateral scanning to steer around asteroids and non-escort grids while en route.
 - Per-Ship Standoff Persistence: Configure custom parking standoff distances per ship (e.g., 200 m for large capital ships, 50 m for small fighters) saved automatically to your local player settings across sessions.
 - Autonomous Drone Squadrons: Command friendly ships over radio antenna networks with formations (V-Wedge, Line Abreast, Column, Echelon Right), zero-G coasting, multi-waypoint patrols, radial home parking, live telemetry, and automatic combat AI handoff.
@@ -73,23 +57,35 @@ MadMod brings interactive LCD/Cockpit menus, long-range Lidar raycast targeting,
 2. Choose **Set Scan Range** (1,000 m up to 50,000 m) and select **Scan**.
 3. Once a contact appears in the menu readout, select **Set My Destin** -> From Last Scan (or choose any HUD GPS marker under Nav -> **Set Target**).
 4. (Optional) Open Nav -> **Ship Standoff** to save a custom stopping distance for your current ship.
-5. Open Nav and select:
-        - **Align To** to point your nose at the target without moving.
-        - **Toggle Flight Mode** to switch between Flight Mode: ***Standard*** and Flight Mode: ***Single-Axis***.
-        - **Move** to engage autopilot (select **Move** again at any time to cancel and release overrides).
+
+**Nav** for ship navigation options:<br>
+- **Align To** to point your nose at the target without moving.
+- **Toggle Flight Mode** to switch between Flight Mode: ***Standard*** and Flight Mode: ***Single-Axis***.
+- **Move** to engage autopilot (select **Move** again at any time to cancel and release overrides).
 
 **Commanding a Drone Squadron**
 
 1. Open **Drones** -> **Drone Network** to view all reachable friendly ships and inspect their Telemetry (Range, Speed, Battery %, Hydrogen %, Hull Integrity %).
 2. Select a ship and choose **Assign Leader**, then select the ship to assign as leader.
 3. Use Formation Presets (V-Wedge, Line Abreast, Column, Echelon Right) or position drones manually and choose **Set Formation Offset**.
-4. Issue fleet-wide or per-ship orders from the Drones menu:
-        - **Follow Leader** / **Stop Follow**
-        - **Set Home Position** / **Return Home**: Parks drones in a collision-free radial ring around your home coordinate.
-        - **Add Patrol Waypoint** / **Patrol**: Cycles drones continuously through recorded GPS waypoints.
-        - Lidar -> **Send Destin** / **Clear Destin**: Dispatches your scanned Lidar target directly to all assigned drones.
+4. Issue fleet-wide or per-ship orders from the Drones menu:<br>
+ - **Follow Leader** / **Stop Follow**
+ - **Set Home Position** / **Return Home**: Parks drones in a collision-free radial ring around your home coordinate.
+ - **Add Patrol Waypoint** / **Patrol**: Cycles drones continuously through recorded GPS waypoints.
+ - Lidar -> **Send Destin** / **Clear Destin**: Dispatches your scanned Lidar target directly to all assigned drones.
 5. In the Drones menu you can also select **Assign All  Reachable** to assign all drones to your main ship.
 6. Whenever a leader turns dampners off the followers will too.  This allows coasting.  Drones will still make adjustments when they stray too far off the path.
+7. Other Drone Commands:
+- **Enable Offensive AI**
+- **Disable Offensive AI**
+- **Enable Defensive AI**
+- **Disable Defensive AI**
+- **Enable Move AI**
+- **Disable Move AI**
+8. **Important Notes** 
+- If a player enters a cockpit, all orders for the drone are canceled and complete control is returned to the player.
+- If a drone antenna is turned off, all orders for the drone are canceled.  The drone will be marked as ***offline*** and will not respond to orders.
+- If a drone with a behavior enabled Move and Offensive/Defensive (powered on) block enters combat, ***MadMod*** will hand over control to the AI until drone leaves combat, so be sure to either power off those blocks or disable the AI Move block if you do not want that behavior.
 
 **Chat Commands**
 
@@ -100,7 +96,7 @@ MadMod brings interactive LCD/Cockpit menus, long-range Lidar raycast targeting,
 
 #### **Server & World Configuration (MadModConfig.xml)**
 
-Server admins and singleplayer hosts can customize world-wide defaults in MadModConfig.xml inside the world's Storage folder:<br>
+Server admins and singleplayer hosts can customize world-wide defaults in ***MadModConfig.xml*** inside the world's Storage folder:<br>
 
 ##### **Setting Default Description**<br>
 **ParkingStandoffRadiusMeters     80.0**    Default stopping radius (in meters) around destinations and home positions when no per-ship player override is set.<br>

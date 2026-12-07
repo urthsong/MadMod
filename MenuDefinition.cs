@@ -104,12 +104,20 @@ namespace MadMod
 
             // --- DRONES MENU ---
             var networkShipsMenu = BuildDroneNetworkSubMenu(grid);
+            var fleetFormationPresetsMenu = new List<MenuItem>()
+{
+    new MenuItem("V-Wedge", () => SendFormationPreset(grid, FormationPresetType.VWedge, 0)),
+    new MenuItem("Line Abreast", () => SendFormationPreset(grid, FormationPresetType.LineAbreast, 0)),
+    new MenuItem("Column", () => SendFormationPreset(grid, FormationPresetType.Column, 0)),
+    new MenuItem("Echelon Right", () => SendFormationPreset(grid, FormationPresetType.EchelonRight, 0))
+};
 
             var droneSubMenu = new List<MenuItem>()
             {
                 new MenuItem("Drone Network", networkShipsMenu),
                 new MenuItem("Assign All Reachable Drones", () => SendFleetOrder(grid, DroneOrderType.AssignLeader, 0)),
                 new MenuItem("Follow Leader", () => SendFleetOrder(grid, DroneOrderType.FollowLeader)),
+                new MenuItem("Formation Presets", fleetFormationPresetsMenu),
                 new MenuItem("Stop Follow", () => SendFleetOrder(grid, DroneOrderType.StopFollow)),
                 new MenuItem("Set Formation Offset", () => SendFleetOrder(grid, DroneOrderType.SetFormationOffset)),
                 new MenuItem("Set Home Position", () => SendFleetOrder(grid, DroneOrderType.SetHomePosition)),

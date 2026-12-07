@@ -212,7 +212,9 @@ namespace MadMod
             var reachable = ResolveReachableGridsWithDistance(sourceGrid, ownerId);
 
             var sourceGroup = new HashSet<IMyCubeGrid>();
-            MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Logical, sourceGroup);
+            MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Mechanical, sourceGroup);
+
+            var visitedConstructGrids = new HashSet<long>();
 
             foreach (var kvp in reachable)
             {
@@ -220,13 +222,35 @@ namespace MadMod
                 if (grid == null || grid.MarkedForClose || grid.IsStatic)
                     continue;
 
-                if (sourceGroup.Contains(grid))
+                if (sourceGroup.Contains(grid) || visitedConstructGrids.Contains(grid.EntityId))
                     continue;
 
-                if (grid.BigOwners == null || grid.BigOwners.Count == 0)
+                // Gather all mechanically connected subgrids (rotors, hinges, pistons) for this ship
+                var mechGroup = new HashSet<IMyCubeGrid>();
+                MyAPIGateway.GridGroups.GetGroup(grid, GridLinkTypeEnum.Mechanical, mechGroup);
+                foreach (var mg in mechGroup)
+                    visitedConstructGrids.Add(mg.EntityId);
+
+                // Pick the primary/largest non-static grid in the mechanical construct
+                IMyCubeGrid primaryGrid = null;
+                int bestScore = -1;
+                foreach (var mg in mechGroup)
+                {
+                    if (mg == null || mg.MarkedForClose || mg.IsStatic) continue;
+                    int score = (mg as IMyCubeGrid)?.WorldVolume.Radius > 0
+                        ? (int)(mg.WorldVolume.Radius * 100)
+                        : 1;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        primaryGrid = mg;
+                    }
+                }
+
+                if (primaryGrid == null || primaryGrid.BigOwners == null || primaryGrid.BigOwners.Count == 0)
                     continue;
 
-                long targetOwner = grid.BigOwners[0];
+                long targetOwner = primaryGrid.BigOwners[0];
                 bool isFriendly = (targetOwner == ownerId);
                 if (!isFriendly)
                 {
@@ -236,7 +260,7 @@ namespace MadMod
                 }
 
                 if (isFriendly)
-                    results.Add(grid);
+                    results.Add(primaryGrid);
             }
 
             results.Sort((a, b) =>

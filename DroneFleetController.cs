@@ -336,6 +336,8 @@ namespace MadMod
         public void ExecuteDroneOrder(IMyCubeGrid droneGrid, DroneCommandPayload cmd)
         {
             if (droneGrid == null || droneGrid.MarkedForClose) return;
+            if (droneGrid.GetTopMostParent() != droneGrid) return;
+            if (!IsPrimaryGridOfConstruct(droneGrid)) return;
 
             DroneState state;
             if (!_droneStates.TryGetValue(droneGrid.EntityId, out state))
@@ -533,10 +535,19 @@ namespace MadMod
             BroadcastFleetSyncToAllClients();
             OnFleetStateUpdated?.Invoke();
         }
+
         private void ApplyPresetToSubordinates(long leaderGridId, FormationPresetType preset, long specificTargetId)
         {
             if (leaderGridId == 0 || preset == FormationPresetType.None)
                 return;
+
+            IMyEntity leaderEnt;
+            double leaderRadius = 50.0;
+            if (MyAPIGateway.Entities.TryGetEntityById(leaderGridId, out leaderEnt) && !leaderEnt.MarkedForClose)
+            {
+                leaderRadius = Math.Max(15.0, leaderEnt.WorldVolume.Radius);
+            }
+
             var subordinates = new List<IMyCubeGrid>();
             foreach (var kvp in _droneStates)
             {
@@ -554,25 +565,30 @@ namespace MadMod
                 int cmp = string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
                 return cmp != 0 ? cmp : a.EntityId.CompareTo(b.EntityId);
             });
+
             for (int i = 0; i < subordinates.Count; i++)
             {
                 var grid = subordinates[i];
                 DroneState state = _droneStates[grid.EntityId];
+                double droneRadius = Math.Max(5.0, grid.WorldVolume.Radius);
+                double safeSpacing = leaderRadius + droneRadius + 65.0;
+
                 int rank = (i / 2) + 1;
                 double sideSign = (i % 2 == 0) ? 1.0 : -1.0;
+
                 switch (preset)
                 {
                     case FormationPresetType.VWedge:
-                        state.FormationLocalOffset = new Vector3D(sideSign * 65.0 * rank, 0.0, 65.0 * rank);
+                        state.FormationLocalOffset = new Vector3D(sideSign * safeSpacing * rank, 0.0, safeSpacing * rank);
                         break;
                     case FormationPresetType.LineAbreast:
-                        state.FormationLocalOffset = new Vector3D(sideSign * 75.0 * rank, 0.0, 0.0);
+                        state.FormationLocalOffset = new Vector3D(sideSign * safeSpacing * rank, 0.0, 0.0);
                         break;
                     case FormationPresetType.Column:
-                        state.FormationLocalOffset = new Vector3D(0.0, 0.0, 80.0 * (i + 1));
+                        state.FormationLocalOffset = new Vector3D(0.0, 0.0, safeSpacing * (i + 1));
                         break;
                     case FormationPresetType.EchelonRight:
-                        state.FormationLocalOffset = new Vector3D(60.0 * (i + 1), 15.0 * (i + 1), 60.0 * (i + 1));
+                        state.FormationLocalOffset = new Vector3D(safeSpacing * (i + 1), 15.0 * (i + 1), safeSpacing * (i + 1));
                         break;
                 }
                 state.HasFormationOffset = true;
@@ -584,6 +600,7 @@ namespace MadMod
                 SetGridDampeners(grid, true);
             }
         }
+
         private bool WouldCreateCycle(long childGridId, long proposedLeaderId)
         {
             long current = proposedLeaderId;
@@ -642,6 +659,30 @@ namespace MadMod
             return depth;
         }
 
+        private bool IsPrimaryGridOfConstruct(IMyCubeGrid grid)
+        {
+            if (grid == null || grid.MarkedForClose) return false;
+
+            var mechGroup = new HashSet<IMyCubeGrid>();
+            MyAPIGateway.GridGroups.GetGroup(grid, GridLinkTypeEnum.Mechanical, mechGroup);
+            if (mechGroup.Count <= 1) return true;
+
+            IMyCubeGrid primary = null;
+            double bestRadius = -1.0;
+            foreach (var mg in mechGroup)
+            {
+                if (mg == null || mg.MarkedForClose || mg.IsStatic) continue;
+                double r = mg.WorldVolume.Radius;
+                if (r > bestRadius)
+                {
+                    bestRadius = r;
+                    primary = mg;
+                }
+            }
+            return primary == null || primary.EntityId == grid.EntityId;
+        }
+
+
         public override void UpdateAfterSimulation()
         {
             if (!MyAPIGateway.Session.IsServer || _droneStates.Count == 0)
@@ -674,6 +715,16 @@ namespace MadMod
                 var droneGrid = ent as IMyCubeGrid;
                 if (droneGrid == null || droneGrid.Physics == null || droneGrid.IsStatic)
                     continue;
+                if (droneGrid.GetTopMostParent() != droneGrid)
+                {
+                    toRemove.Add(droneId);
+                    continue;
+                }
+                if (!IsPrimaryGridOfConstruct(droneGrid))
+                {
+                    toRemove.Add(droneId);
+                    continue;
+                }
 
                 // 1. Player seated in cockpit: immediately cancel order and yield full manual control
                 if (IsGridControlledByPlayer(droneGrid))
@@ -775,8 +826,9 @@ namespace MadMod
             if (gts == null) return false;
 
             var cockpits = new List<IMyCockpit>();
-            gts.GetBlocksOfType(cockpits, c => c.CubeGrid == grid && c.IsUnderControl);
+            gts.GetBlocksOfType(cockpits, c => c.CubeGrid == grid && (c.Pilot != null || c.IsUnderControl));
             return cockpits.Count > 0;
+
         }
 
         private bool IsGridDockedOrLocked(IMyCubeGrid droneGrid, long leaderGridId)
@@ -950,6 +1002,17 @@ namespace MadMod
                 SetGridDampeners(droneGrid, true);
                 return;
             }
+
+            // Close-range leader hull clearance: push waypoint radially outside leader's safety sphere
+            double minSafeDist = Math.Max(15.0, leaderEnt.WorldVolume.Radius) + Math.Max(5.0, droneGrid.WorldVolume.Radius) + 25.0;
+            Vector3D fromLeader = droneGrid.GetPosition() - leaderMatrix.Translation;
+            double distToLeader = fromLeader.Length();
+            if (distToLeader < minSafeDist && distToLeader > 0.1)
+            {
+                Vector3D pushOut = fromLeader / distToLeader;
+                navTarget = leaderMatrix.Translation + (pushOut * (minSafeDist + 20.0));
+            }
+
 
             SetGridDampeners(droneGrid, false);
             FlyGridToTarget(droneGrid, navTarget, leaderVel, maxSpeed: 100.0, brakingDecel: 4.5);
@@ -1745,7 +1808,6 @@ namespace MadMod
             DroneState s;
             return _droneStates.TryGetValue(gridId, out s) ? s : null;
         }
-
         public void GetFleetSummaryForLeader(long leaderGridId, out int totalDrones, out int activeCount, out int combatCount, out float lowestPowerPct, out float lowestHullPct)
         {
             totalDrones = 0;
@@ -1755,11 +1817,27 @@ namespace MadMod
             lowestHullPct = 100f;
 
             bool isServer = MyAPIGateway.Session != null && MyAPIGateway.Session.IsServer;
+            var countedTopGrids = new HashSet<long>();
 
             foreach (var kvp in _droneStates)
             {
                 var s = kvp.Value;
                 if (s.LeaderGridId != leaderGridId) continue;
+
+                IMyEntity ent;
+                if (MyAPIGateway.Entities.TryGetEntityById(s.DroneGridId, out ent) && !ent.MarkedForClose)
+                {
+                    var g = ent as IMyCubeGrid;
+                    if (g == null || !IsPrimaryGridOfConstruct(g))
+                        continue;
+
+                    if (!countedTopGrids.Add(g.EntityId))
+                        continue;
+                }
+                else if (isServer)
+                {
+                    continue; // Entity no longer exists in world
+                }
 
                 totalDrones++;
                 if (s.IsInCombatOverride) combatCount++;
@@ -1767,16 +1845,10 @@ namespace MadMod
 
                 float pwr = s.SyncedPowerPercent;
                 float hull = s.SyncedIntegrityPercent;
-                if (isServer)
+                if (isServer && ent is IMyCubeGrid)
                 {
-                    IMyEntity ent;
-                    if (MyAPIGateway.Entities.TryGetEntityById(s.DroneGridId, out ent) && !ent.MarkedForClose)
-                    {
-                        var g = ent as IMyCubeGrid;
-                        float spd, h2;
-                        if (g != null)
-                            SampleGridTelemetry(g, out spd, out pwr, out h2, out hull);
-                    }
+                    float spd, h2;
+                    SampleGridTelemetry((IMyCubeGrid)ent, out spd, out pwr, out h2, out hull);
                 }
 
                 if (pwr < lowestPowerPct) lowestPowerPct = pwr;
