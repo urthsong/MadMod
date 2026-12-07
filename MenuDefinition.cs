@@ -304,16 +304,24 @@ namespace MadMod
                 : targetGrid.DisplayName;
                 string badge = DroneFleetController.Instance?.GetStatusBadge(targetId, commandGrid.EntityId) ?? "";
                 string displayLabel = string.IsNullOrEmpty(badge) ? baseName : $"{baseName} {badge}";
+
+                var dState = DroneFleetController.Instance?.GetDroneState(targetId);
+                bool isSubLeader = DroneFleetController.Instance?.HasSubordinates(targetId) ?? false;
+                long presetTargetDroneId = isSubLeader ? 0 : targetId;
+                long presetLeaderId = isSubLeader
+                    ? targetId
+                    : ((dState != null && dState.LeaderGridId != 0) ? dState.LeaderGridId : commandGrid.EntityId);
+                string presetMenuLabel = isSubLeader ? "Squad Formation Presets" : "Formation Presets";
                 var formationPresetsMenu = new List<MenuItem>()
 {
-new MenuItem("V-Wedge", () => SendFormationPreset(commandGrid, FormationPresetType.VWedge, targetId)),
-new MenuItem("Line Abreast", () => SendFormationPreset(commandGrid, FormationPresetType.LineAbreast, targetId)),
-new MenuItem("Column", () => SendFormationPreset(commandGrid, FormationPresetType.Column, targetId)),
-new MenuItem("Echelon Right", () => SendFormationPreset(commandGrid, FormationPresetType.EchelonRight, targetId))
+    new MenuItem("V-Wedge", () => SendFormationPreset(commandGrid, FormationPresetType.VWedge, presetTargetDroneId, presetLeaderId)),
+    new MenuItem("Line Abreast", () => SendFormationPreset(commandGrid, FormationPresetType.LineAbreast, presetTargetDroneId, presetLeaderId)),
+    new MenuItem("Column", () => SendFormationPreset(commandGrid, FormationPresetType.Column, presetTargetDroneId, presetLeaderId)),
+    new MenuItem("Echelon Right", () => SendFormationPreset(commandGrid, FormationPresetType.EchelonRight, presetTargetDroneId, presetLeaderId))
 };
+
                 double distMeters = Vector3D.Distance(commandGrid.GetPosition(), targetGrid.GetPosition());
                 string distStr = distMeters >= 1000.0 ? $"{distMeters / 1000.0:F2} km" : $"{distMeters:F0} m";
-                var dState = DroneFleetController.Instance?.GetDroneState(targetId);
                 float spd = dState != null ? dState.SyncedSpeed : (targetGrid.Physics != null ? targetGrid.Physics.LinearVelocity.Length() : 0f);
                 float pwr = dState != null ? dState.SyncedPowerPercent : 100f;
                 float h2 = dState != null ? dState.SyncedHydrogenPercent : -1f;
@@ -376,7 +384,7 @@ new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.Di
             }
             return shipItems;
         }
-        private static void SendFormationPreset(IMyCubeGrid commandGrid, FormationPresetType preset, long targetDroneId = 0)
+        private static void SendFormationPreset(IMyCubeGrid commandGrid, FormationPresetType preset, long targetDroneId = 0, long overrideLeaderId = 0)
         {
             if (!MyAPIGateway.Session.IsServer || GridCommsSession.Instance == null)
                 return;
@@ -384,10 +392,8 @@ new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.Di
             var antennas = new List<IMyRadioAntenna>();
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
             if (antennas.Count == 0) return;
-            var dState = DroneFleetController.Instance?.GetDroneState(targetDroneId);
-            long effectiveLeaderId = (targetDroneId != 0 && dState != null && dState.LeaderGridId != 0)
-                ? dState.LeaderGridId
-                : commandGrid.EntityId;
+
+            long effectiveLeaderId = overrideLeaderId != 0 ? overrideLeaderId : commandGrid.EntityId;
 
             var cmdPayload = new DroneCommandPayload
             {
