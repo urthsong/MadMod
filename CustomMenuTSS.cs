@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 using MadMod;
 using Sandbox.Game.GameSystems.TextSurfaceScripts;
 using Sandbox.ModAPI;
@@ -16,12 +18,14 @@ public class CustomMenuTSS : MyTSSCommon
     private const int MaxLines = 12;
     private readonly IMyTerminalBlock _block;
     private readonly IMyCubeGrid _grid;
+    private readonly int _surfaceIndex = 0;
     private RectangleF _viewport;
     private MenuItem _rootMenu;
     private bool _isDirty = true;
     private int _ticksSinceLastRefresh = 0;
     private int _scrollOffset = 0;
     private readonly MenuNavigationState _navState = new MenuNavigationState();
+    private readonly StringBuilder _measureSb = new StringBuilder(128);
 
     public CustomMenuTSS(IMyTextSurface surface, IMyCubeBlock block, Vector2 size)
     : base(surface, block, size)
@@ -29,17 +33,30 @@ public class CustomMenuTSS : MyTSSCommon
         _block = block as IMyTerminalBlock;
         _grid = block?.CubeGrid;
 
-        // Calculate the visible viewport from m_surface
-        _viewport = new RectangleF(
-            (m_surface.TextureSize - m_surface.SurfaceSize) / 2f,
-            m_surface.SurfaceSize
-        );
+        var provider = block as IMyTextSurfaceProvider;
+        if (provider != null)
+        {
+            for (int i = 0; i < provider.SurfaceCount; i++)
+            {
+                if (provider.GetSurface(i) == surface)
+                {
+                    _surfaceIndex = i;
+                    break;
+                }
+            }
+        }
 
+        UpdateViewport();
 
         MenuCommandBus.OnCommandReceived += HandleMenuCommand;
         GridCommsNetworkManager.OnClientPacketDelivered += OnPacketReceived;
         DroneFleetController.OnFleetStateUpdated += OnFleetUpdated;
         LidarNavSession.OnNavStateUpdated += OnFleetUpdated;
+
+        if (_block != null)
+        {
+            _block.CustomDataChanged += OnBlockCustomDataChanged;
+        }
 
         if (_grid != null)
         {
@@ -47,7 +64,20 @@ public class CustomMenuTSS : MyTSSCommon
             _grid.OnBlockRemoved += OnGridChanged;
         }
 
-        _rootMenu = MenuDefinition.BuildMenuTreeForGrid(_grid);
+        _rootMenu = MenuDefinition.BuildMenuTreeForGrid(_grid, _block, _surfaceIndex);
+    }
+
+    private void UpdateViewport()
+    {
+        _viewport = new RectangleF(
+            (m_surface.TextureSize - m_surface.SurfaceSize) / 2f,
+            m_surface.SurfaceSize
+        );
+    }
+
+    private void OnBlockCustomDataChanged(IMyTerminalBlock obj)
+    {
+        _isDirty = true;
     }
 
     private void OnFleetUpdated()
@@ -60,30 +90,22 @@ public class CustomMenuTSS : MyTSSCommon
         if (m_block == null || m_block.Closed || m_block.CubeGrid.EntityId != packet.TargetGridId)
             return;
 
-        // TODO
-        // Optional: Filter by channel (e.g., stored in block CustomData or terminal property)
-        // if (packet.Channel != _subscribedChannel) return;
-
         string formattedLine = $"[{packet.Channel}] {packet.StringPayload}";
 
         if (_messageLog.Count >= MaxLines)
             _messageLog.Dequeue();
 
         _messageLog.Enqueue(formattedLine);
-        //TODO the new lines need to be added as menu items to the network section for drones
         _isDirty = true;
     }
 
-
     private void OnGridChanged(IMySlimBlock slimBlock)
     {
-        // Only mark dirty if the added/removed block is a terminal block
         if (slimBlock?.FatBlock is IMyTerminalBlock)
         {
             _isDirty = true;
         }
     }
-
 
     public override void Dispose()
     {
@@ -91,6 +113,11 @@ public class CustomMenuTSS : MyTSSCommon
         GridCommsNetworkManager.OnClientPacketDelivered -= OnPacketReceived;
         DroneFleetController.OnFleetStateUpdated -= OnFleetUpdated;
         LidarNavSession.OnNavStateUpdated -= OnFleetUpdated;
+
+        if (_block != null)
+        {
+            _block.CustomDataChanged -= OnBlockCustomDataChanged;
+        }
 
         if (_grid != null)
         {
@@ -105,6 +132,8 @@ public class CustomMenuTSS : MyTSSCommon
         try
         {
             base.Run();
+            UpdateViewport();
+
             // Refresh every ~3 seconds (18 ticks at Update10) to catch block renames
             _ticksSinceLastRefresh++;
             if (_ticksSinceLastRefresh >= 18)
@@ -135,8 +164,8 @@ public class CustomMenuTSS : MyTSSCommon
             {
                 Type = SpriteType.TEXT,
                 Data = $"MAD Menu Error: {ex.Message}",
-                Position = _viewport.Position + new Vector2(16f, 16f),
-                RotationOrScale = 0.8f,
+                Position = _viewport.Position + new Vector2(8f, 8f),
+                RotationOrScale = 0.6f,
                 Color = Color.Red,
                 Alignment = TextAlignment.LEFT,
                 FontId = "White"
@@ -146,7 +175,93 @@ public class CustomMenuTSS : MyTSSCommon
 
     private void RefreshMenu()
     {
-        _rootMenu = MenuDefinition.BuildMenuTreeForGrid(_grid);
+        _rootMenu = MenuDefinition.BuildMenuTreeForGrid(_grid, _block, _surfaceIndex);
+    }
+
+    private void GetDisplaySettings(out float fontScale, out Color fontColor, out Color bgColor)
+    {
+        fontScale = -1f;
+        fontColor = Color.White;
+        bgColor = Color.Transparent;
+
+        if (_block != null && !string.IsNullOrWhiteSpace(_block.CustomData))
+        {
+            string scaleKey = $"MadModFontScale_{_surfaceIndex}=";
+            string fgKey = $"MadModFontColor_{_surfaceIndex}=";
+            string bgKey = $"MadModBgColor_{_surfaceIndex}=";
+
+            string[] lines = _block.CustomData.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.StartsWith(scaleKey, StringComparison.OrdinalIgnoreCase) ||
+                    line.StartsWith("MadModFontScale=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int eq = line.IndexOf('=');
+                    float val;
+                    if (eq > 0 && float.TryParse(line.Substring(eq + 1).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out val))
+                        fontScale = MathHelper.Clamp(val, 0.40f, 1.50f);
+                }
+                else if (line.StartsWith(fgKey, StringComparison.OrdinalIgnoreCase) ||
+                         line.StartsWith("MadModFontColor=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq > 0)
+                        fontColor = MenuDefinition.ParseThemeColor(line.Substring(eq + 1).Trim(), Color.White);
+                }
+                else if (line.StartsWith(bgKey, StringComparison.OrdinalIgnoreCase) ||
+                         line.StartsWith("MadModBgColor=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq > 0)
+                        bgColor = MenuDefinition.ParseThemeColor(line.Substring(eq + 1).Trim(), Color.Transparent);
+                }
+            }
+        }
+
+        if (fontScale <= 0f)
+        {
+            float minDim = Math.Min(_viewport.Width, _viewport.Height);
+            if (_viewport.Width < 200f || minDim < 150f) fontScale = 0.50f;
+            else if (_viewport.Width < 300f || minDim < 220f) fontScale = 0.62f;
+            else if (_viewport.Width < 420f || minDim < 320f) fontScale = 0.75f;
+            else fontScale = 0.90f;
+        }
+    }
+
+    private float MeasureTextWidth(string text, string fontId, float scale)
+    {
+        if (string.IsNullOrEmpty(text)) return 0f;
+        _measureSb.Clear();
+        _measureSb.Append(text);
+        return m_surface.MeasureStringInPixels(_measureSb, fontId, scale).X;
+    }
+
+    private float MeasureLineHeight(string fontId, float scale)
+    {
+        _measureSb.Clear();
+        _measureSb.Append("Mg");
+        return m_surface.MeasureStringInPixels(_measureSb, fontId, scale).Y;
+    }
+
+    private string FitTextToWidth(string text, string fontId, float scale, float maxWidthPx)
+    {
+        if (string.IsNullOrEmpty(text) || maxWidthPx <= 4f)
+            return string.Empty;
+
+        if (MeasureTextWidth(text, fontId, scale) <= maxWidthPx)
+            return text;
+
+        int len = text.Length;
+        while (len > 2)
+        {
+            len--;
+            _measureSb.Clear();
+            _measureSb.Append(text, 0, len).Append("..");
+            if (m_surface.MeasureStringInPixels(_measureSb, fontId, scale).X <= maxWidthPx)
+                return _measureSb.ToString();
+        }
+        return "..";
     }
 
     private void DrawMenu()
@@ -156,69 +271,102 @@ public class CustomMenuTSS : MyTSSCommon
         string currentTitle;
         List<MenuItem> currentItems = _navState.GetCurrentItems(_rootMenu, out currentTitle);
 
+        const string fontId = "White";
+        float baseScale;
+        Color fontColor;
+        Color bgColor;
+        GetDisplaySettings(out baseScale, out fontColor, out bgColor);
+
+        Color dimFontColor = new Color(
+            (byte)(fontColor.R * 0.62f),
+            (byte)(fontColor.G * 0.62f),
+            (byte)(fontColor.B * 0.62f),
+            (byte)255
+        );
+
+        float scaleRatio = baseScale / 0.90f;
+
+        float padding = MathHelper.Clamp(14f * scaleRatio, 5f, 16f);
+        float textLineH = MeasureLineHeight(fontId, baseScale);
+        float headerHeight = textLineH + (8f * scaleRatio);
+        float rowHeight = textLineH + MathHelper.Clamp(8f * scaleRatio, 3f, 10f);
+
+        float telemetryScale = Math.Max(0.42f, baseScale * 0.76f);
+        float telemetryLineH = MeasureLineHeight(fontId, telemetryScale);
+        float telemetryBarHeight = telemetryLineH + MathHelper.Clamp(6f * scaleRatio, 2f, 6f);
+
+        float innerWidth = Math.Max(20f, _viewport.Width - (padding * 2f));
         using (var frame = m_surface.DrawFrame())
         {
-            float padding = 16f;
-            float headerHeight = 36f;
-            float rowHeight = 36f;
-
-            // 1. Draw the Header Bar (shows "MAIN MENU" or "DOORS >")
+            // 0. Optional custom viewport background
+            if (bgColor.A > 0)
+            {
+                frame.Add(new MySprite()
+                {
+                    Type = SpriteType.TEXTURE,
+                    Data = "SquareSimple",
+                    Position = _viewport.Position + new Vector2(0f, _viewport.Height / 2f),
+                    Size = new Vector2(_viewport.Width, _viewport.Height),
+                    Color = bgColor,
+                    Alignment = TextAlignment.LEFT
+                });
+            }
+            // 1. Header Bar
+            string fittedTitle = FitTextToWidth(currentTitle, fontId, baseScale, innerWidth);
             frame.Add(new MySprite()
             {
                 Type = SpriteType.TEXT,
-                Data = currentTitle,
-                Position = _viewport.Position + new Vector2(padding, padding * 0.5f),
-                RotationOrScale = 0.9f,
+                Data = fittedTitle,
+                Position = _viewport.Position + new Vector2(padding, padding * 0.4f),
+                RotationOrScale = baseScale,
                 Color = new Color(0, 180, 255),
                 Alignment = TextAlignment.LEFT,
-                FontId = "White"
+                FontId = fontId
             });
-
             // Header divider line
+            float dividerY = _viewport.Position.Y + (padding * 0.4f) + headerHeight - 2f;
             frame.Add(new MySprite()
             {
                 Type = SpriteType.TEXTURE,
                 Data = "SquareSimple",
-                Position = _viewport.Position + new Vector2(padding, padding * 0.5f + headerHeight - 4f),
-                Size = new Vector2(_viewport.Width - (padding * 2f), 2f),
+                Position = new Vector2(_viewport.Position.X + padding, dividerY),
+                Size = new Vector2(innerWidth, Math.Max(1f, 2f * scaleRatio)),
                 Color = new Color(0, 180, 255, 120),
                 Alignment = TextAlignment.LEFT
             });
-            float telemetryBarHeight = 26f;
+            // Fleet telemetry strip
             int totalDrones = 0, activeCount = 0, combatCount = 0;
             float minPwr = 100f, minHull = 100f;
-            DroneFleetController.Instance?.GetFleetSummaryForLeader(_grid.EntityId, out totalDrones, out activeCount, out combatCount, out minPwr, out minHull);
-
-            string summaryText = totalDrones > 0
-                ? $"FLEET: {activeCount}/{totalDrones} ACT | CMBT:{combatCount} | PWR:{minPwr:F0}% | HULL:{minHull:F0}%"
-                : "FLEET: NO ASSIGNED DRONES";
-
+            if (_grid != null)
+            {
+                DroneFleetController.Instance?.GetFleetSummaryForLeader(_grid.EntityId, out totalDrones, out activeCount, out combatCount, out minPwr, out minHull);
+            }
+            string rawSummary = totalDrones > 0
+            ? (_viewport.Width < 260f
+            ? $"FLT:{activeCount}/{totalDrones} CMB:{combatCount} P:{minPwr:F0}% H:{minHull:F0}%"
+            : $"FLEET: {activeCount}/{totalDrones} ACT | CMBT:{combatCount} | PWR:{minPwr:F0}% | HULL:{minHull:F0}%")
+            : (_viewport.Width < 260f ? "FLT: NONE" : "FLEET: NO ASSIGNED DRONES");
+            string fittedSummary = FitTextToWidth(rawSummary, fontId, telemetryScale, innerWidth);
             Color summaryColor = combatCount > 0 ? new Color(255, 90, 90)
-                               : (minPwr < 25f || minHull < 75f) ? new Color(255, 190, 60)
-                               : new Color(120, 220, 180);
-
-            float telemetryY = _viewport.Position.Y + padding * 0.5f + headerHeight + 2f;
+            : (minPwr < 25f || minHull < 75f) ? new Color(255, 190, 60)
+            : new Color(120, 220, 180);
+            float telemetryY = dividerY + 2f;
             frame.Add(new MySprite()
             {
                 Type = SpriteType.TEXT,
-                Data = summaryText,
+                Data = fittedSummary,
                 Position = new Vector2(_viewport.Position.X + padding, telemetryY),
-                RotationOrScale = 0.68f,
+                RotationOrScale = telemetryScale,
                 Color = summaryColor,
                 Alignment = TextAlignment.LEFT,
-                FontId = "White"
+                FontId = fontId
             });
-
             if (currentItems.Count == 0) return;
-
-            // 2. Calculate how many rows fit below the header
-            //float listTopY = _viewport.Position.Y + padding * 0.5f + headerHeight + 4f;
-            // Shift listTopY down to make room for the telemetry strip:
+            // 2. Calculate visible row budget
             float listTopY = telemetryY + telemetryBarHeight;
-            float availableHeight = (_viewport.Position.Y + _viewport.Height - padding) - listTopY;
+            float availableHeight = (_viewport.Position.Y + _viewport.Height - (padding * 0.4f)) - listTopY;
             int maxVisibleRows = Math.Max(1, (int)(availableHeight / rowHeight));
-
-            // 3. Adjust _scrollOffset so SelectedIndex always stays inside the visible window
+            // 3. Keep SelectedIndex within visible scroll window
             if (_navState.SelectedIndex < _scrollOffset)
             {
                 _scrollOffset = _navState.SelectedIndex;
@@ -227,84 +375,83 @@ public class CustomMenuTSS : MyTSSCommon
             {
                 _scrollOffset = _navState.SelectedIndex - maxVisibleRows + 1;
             }
-
-            // Clamp _scrollOffset in case items were removed on grid refresh
             int maxOffset = Math.Max(0, currentItems.Count - maxVisibleRows);
             _scrollOffset = MathHelper.Clamp(_scrollOffset, 0, maxOffset);
-
             bool needsScrollbar = currentItems.Count > maxVisibleRows;
-            float scrollbarWidth = needsScrollbar ? 8f : 0f;
-            float rowWidth = _viewport.Width - (padding * 2f) - (needsScrollbar ? scrollbarWidth + 6f : 0f);
-
-            // 4. Draw only the visible slice of items
+            float scrollbarWidth = needsScrollbar ? MathHelper.Clamp(7f * scaleRatio, 4f, 8f) : 0f;
+            float rowWidth = innerWidth - (needsScrollbar ? scrollbarWidth + (4f * scaleRatio) : 0f);
+            float textInset = MathHelper.Clamp(8f * scaleRatio, 3f, 10f);
+            float badgeScale = Math.Max(0.42f, baseScale * 0.86f);
+            // 4. Draw visible items with pixel-measured clipping
             int endIndex = Math.Min(currentItems.Count, _scrollOffset + maxVisibleRows);
             for (int i = _scrollOffset; i < endIndex; i++)
             {
                 int visibleSlot = i - _scrollOffset;
                 bool isSelected = (i == _navState.SelectedIndex);
                 Vector2 rowPos = new Vector2(_viewport.Position.X + padding, listTopY + (visibleSlot * rowHeight));
-
                 if (isSelected)
                 {
                     frame.Add(new MySprite()
                     {
                         Type = SpriteType.TEXTURE,
                         Data = "SquareSimple",
-                        Position = rowPos + new Vector2(0, rowHeight / 2f),
-                        Size = new Vector2(rowWidth, rowHeight - 4f),
+                        Position = rowPos + new Vector2(0f, rowHeight / 2f),
+                        Size = new Vector2(rowWidth, Math.Max(4f, rowHeight - 2f)),
                         Color = new Color(0, 150, 255, 100),
                         Alignment = TextAlignment.LEFT
                     });
                 }
-
                 string fullLabel = currentItems[i].Label;
                 string mainText = fullLabel;
                 string badgeText = null;
-
-                // Extract trailing "[...]" badge if present
                 int bracketIdx = fullLabel.LastIndexOf('[');
                 if (bracketIdx > 0 && fullLabel.EndsWith("]"))
                 {
                     mainText = fullLabel.Substring(0, bracketIdx).TrimEnd();
                     badgeText = fullLabel.Substring(bracketIdx);
                 }
-
-                // Left-aligned ship/menu label
+                float badgeReservedWidth = 0f;
+                if (!string.IsNullOrEmpty(badgeText))
+                {
+                    float maxBadgeWidth = rowWidth * 0.45f;
+                    badgeText = FitTextToWidth(badgeText, fontId, badgeScale, maxBadgeWidth);
+                    badgeReservedWidth = MeasureTextWidth(badgeText, fontId, badgeScale) + (6f * scaleRatio);
+                }
+                float maxMainWidth = Math.Max(12f, rowWidth - (textInset * 2f) - badgeReservedWidth);
+                string fittedMain = FitTextToWidth(mainText, fontId, baseScale, maxMainWidth);
+                float textVerticalOffset = Math.Max(1f, (rowHeight - textLineH) * 0.5f);
                 frame.Add(new MySprite()
                 {
                     Type = SpriteType.TEXT,
-                    Data = mainText,
-                    Position = rowPos + new Vector2(10, 4),
-                    RotationOrScale = 0.9f,
-                    Color = isSelected ? Color.White : Color.Gray,
+                    Data = fittedMain,
+                    Position = rowPos + new Vector2(textInset, textVerticalOffset),
+                    RotationOrScale = baseScale,
+                    Color = isSelected ? fontColor : dimFontColor,
                     Alignment = TextAlignment.LEFT,
-                    FontId = "White"
+                    FontId = fontId
                 });
-
-                // Right-aligned color-coded status badge
                 if (!string.IsNullOrEmpty(badgeText))
                 {
                     Color badgeColor = GetBadgeColor(badgeText);
+                    float badgeLineH = MeasureLineHeight(fontId, badgeScale);
+                    float badgeVerticalOffset = Math.Max(1f, (rowHeight - badgeLineH) * 0.5f);
                     frame.Add(new MySprite()
                     {
                         Type = SpriteType.TEXT,
                         Data = badgeText,
-                        Position = rowPos + new Vector2(rowWidth - 10f, 6f),
-                        RotationOrScale = 0.78f,
+                        Position = rowPos + new Vector2(rowWidth - textInset, badgeVerticalOffset),
+                        RotationOrScale = badgeScale,
                         Color = badgeColor,
                         Alignment = TextAlignment.RIGHT,
-                        FontId = "White"
+                        FontId = fontId
                     });
                 }
             }
-
-            // 5. Draw a proportional scrollbar on the right if the list overflows
+            // 5. Proportional scrollbar
             if (needsScrollbar)
             {
                 float trackHeight = maxVisibleRows * rowHeight;
                 float trackX = _viewport.Position.X + _viewport.Width - padding - scrollbarWidth;
-
-                // Background track
                 frame.Add(new MySprite()
                 {
                     Type = SpriteType.TEXTURE,
@@ -314,13 +461,10 @@ public class CustomMenuTSS : MyTSSCommon
                     Color = new Color(255, 255, 255, 30),
                     Alignment = TextAlignment.LEFT
                 });
-
-                // Active thumb
                 float thumbRatio = (float)maxVisibleRows / currentItems.Count;
-                float thumbHeight = Math.Max(16f, trackHeight * thumbRatio);
+                float thumbHeight = Math.Max(8f, trackHeight * thumbRatio);
                 float scrollProgress = (float)_scrollOffset / maxOffset;
                 float thumbTopY = listTopY + scrollProgress * (trackHeight - thumbHeight);
-
                 frame.Add(new MySprite()
                 {
                     Type = SpriteType.TEXTURE,
@@ -335,26 +479,20 @@ public class CustomMenuTSS : MyTSSCommon
     }
     private Color GetBadgeColor(string badge)
     {
-        if (badge.Contains("COAST")) return new Color(80, 255, 160);  // Mint Green (zero-thrust drift)
-        if (badge.Contains("FOLLOW")) return new Color(0, 210, 255);   // Bright Cyan (active formation)
-        if (badge.Contains("PATROL")) return new Color(255, 185, 50);  // Amber
-        if (badge.Contains("HOME")) return new Color(255, 230, 90);  // Gold
-        if (badge.Contains("LINKED")) return new Color(130, 190, 255); // Soft Blue
-        if (badge.Contains("LEAD")) return new Color(200, 130, 255); // Violet (sub-leader node)
+        if (badge.Contains("COAST")) return new Color(80, 255, 160);      // Mint Green (zero-thrust drift)
+        if (badge.Contains("FOLLOW")) return new Color(0, 210, 255);      // Bright Cyan (active formation)
+        if (badge.Contains("PATROL")) return new Color(255, 185, 50);     // Amber
+        if (badge.Contains("HOME")) return new Color(255, 230, 90);       // Gold
+        if (badge.Contains("LINKED")) return new Color(130, 190, 255);    // Soft Blue
+        if (badge.Contains("LEAD")) return new Color(200, 130, 255);      // Violet (sub-leader node)
         if (badge.Contains("OTHER-LDR")) return new Color(130, 130, 130); // Dim Gray (assigned elsewhere)
-        if (badge.Contains("COMBAT")) return new Color(255, 80, 80); // Red (combat override)
+        if (badge.Contains("NO-COMM")) return new Color(255, 140, 80);    // Orange (antenna offline)
+        if (badge.Contains("COMBAT")) return new Color(255, 80, 80);      // Red (combat override)
         return Color.LightGray;
     }
-
-
-
     private void HandleMenuCommand(long blockEntityId, MenuCommand command)
     {
         if (_block == null || _block.EntityId != blockEntityId || _rootMenu == null) return;
-
-        // executeBlockAction is false on client because the server already ran it
         _navState.ApplyCommand(command, _rootMenu, executeBlockAction: false);
     }
-
-
 }
