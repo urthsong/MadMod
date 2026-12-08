@@ -1293,6 +1293,35 @@ namespace MadMod
             return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
         }
 
+        private double GetMaxDecelAlongDirection(IMyCubeGrid grid, Vector3D worldMoveDir)
+        {
+            if (grid?.Physics == null || grid.Physics.Mass <= 0f)
+                return 3.0;
+
+            // To brake while moving along worldMoveDir, thrusters must push in -worldMoveDir
+            Vector3D brakeWorldDir = -worldMoveDir;
+            MatrixD invRot = MatrixD.Transpose(grid.WorldMatrix.GetOrientation());
+            Vector3D brakeLocalDir = Vector3D.TransformNormal(brakeWorldDir, invRot);
+
+            var blocks = new List<IMySlimBlock>();
+            grid.GetBlocks(blocks, b => b.FatBlock is IMyThrust && b.FatBlock.IsFunctional);
+
+            double availableForce = 0.0;
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                var t = blocks[i].FatBlock as IMyThrust;
+                if (t == null || !t.Enabled) continue;
+
+                Vector3D pushDir = Base6Directions.GetVector(Base6Directions.GetOppositeDirection(t.Orientation.Forward));
+                double alignment = Vector3D.Dot(pushDir, brakeLocalDir);
+                if (alignment > 0.01)
+                    availableForce += t.MaxEffectiveThrust * alignment;
+            }
+
+            double physicalDecel = availableForce / grid.Physics.Mass;
+            // Apply 0.70 safety margin and clamp to sensible bounds
+            return MathHelper.Clamp(physicalDecel * 0.70, 1.0, 25.0);
+        }
 
         private void FlyGridToTarget(IMyCubeGrid grid, Vector3D targetPos, Vector3D targetVelocity, double maxSpeed, double brakingDecel = 8.0)
         {
@@ -1308,9 +1337,11 @@ namespace MadMod
             Vector3D desiredRelVel = Vector3D.Zero;
             if (distance > 1.5)
             {
-                double brakingSpeed = Math.Sqrt(2.0 * brakingDecel * Math.Max(0.0, distance - 1.5));
+                Vector3D moveDir = posError / distance;
+                double actualSafeDecel = Math.Min(brakingDecel, GetMaxDecelAlongDirection(grid, moveDir));
+                double brakingSpeed = Math.Sqrt(2.0 * actualSafeDecel * Math.Max(0.0, distance - 1.5));
                 double desiredSpeed = Math.Min(effectiveMaxSpeed, brakingSpeed);
-                desiredRelVel = (posError / distance) * desiredSpeed;
+                desiredRelVel = moveDir * desiredSpeed;
             }
 
             Vector3D totalDesiredVel = targetVelocity + desiredRelVel;

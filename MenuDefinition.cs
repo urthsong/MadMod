@@ -28,10 +28,12 @@ namespace MadMod
 
     public static class MenuDefinition
     {
-        public static MenuItem BuildMenuTreeForGrid(IMyCubeGrid grid)
+        public static MenuItem BuildMenuTreeForGrid(IMyCubeGrid grid, IMyTerminalBlock hostBlock = null, int surfaceIndex = 0)
         {
             var rootItems = new List<MenuItem>();
             if (grid == null) return new MenuItem("MAIN MENU", rootItems);
+
+            rootItems.Add(new MenuItem("Display", BuildDisplaySubMenu(hostBlock, surfaceIndex)));
 
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
             if (gts == null) return new MenuItem("MAIN MENU", rootItems);
@@ -136,6 +138,115 @@ namespace MadMod
             rootItems.Add(new MenuItem("Drones", droneSubMenu));
 
             return new MenuItem("MAIN MENU", rootItems);
+        }
+        private static List<MenuItem> BuildDisplaySubMenu(IMyTerminalBlock block, int surfaceIndex)
+        {
+            string currentScale = ReadCustomDataKey(block, $"MadModFontScale_{surfaceIndex}", "Auto");
+            string currentFg = ReadCustomDataKey(block, $"MadModFontColor_{surfaceIndex}", "White");
+            string currentBg = ReadCustomDataKey(block, $"MadModBgColor_{surfaceIndex}", "Default");
+
+            // 1. Font Size Submenu
+            var sizeItems = new List<MenuItem>()
+    {
+        new MenuItem(currentScale == "Auto" ? "Auto (Fit Screen) [ACTIVE]" : "Auto (Fit Screen)", () =>
+            WriteCustomDataKey(block, $"MadModFontScale_{surfaceIndex}", null))
+    };
+            var scalePresets = new[]
+            {
+        new KeyValuePair<string, string>("Extra Small (0.50x)", "0.50"),
+        new KeyValuePair<string, string>("Small (0.65x)", "0.65"),
+        new KeyValuePair<string, string>("Medium (0.80x)", "0.80"),
+        new KeyValuePair<string, string>("Normal (0.95x)", "0.95"),
+        new KeyValuePair<string, string>("Large (1.15x)", "1.15")
+    };
+            foreach (var sp in scalePresets)
+            {
+                string val = sp.Value;
+                string tag = (currentScale == val) ? " [ACTIVE]" : "";
+                sizeItems.Add(new MenuItem($"{sp.Key}{tag}", () =>
+                    WriteCustomDataKey(block, $"MadModFontScale_{surfaceIndex}", val)));
+            }
+
+            // 2. Font Color Submenu
+            string[] fgColors = new[] { "White", "Cyan", "Green", "Amber", "Red", "Violet" };
+            var fgItems = new List<MenuItem>();
+            foreach (string c in fgColors)
+            {
+                string captured = c;
+                string tag = currentFg.Equals(captured, StringComparison.OrdinalIgnoreCase) ? " [ACTIVE]" : "";
+                fgItems.Add(new MenuItem($"{captured}{tag}", () =>
+                    WriteCustomDataKey(block, $"MadModFontColor_{surfaceIndex}", captured == "White" ? null : captured)));
+            }
+
+            // 3. Background Color Submenu
+            string[] bgColors = new[] { "Default", "Black", "DarkNavy", "DarkGreen", "DarkRed", "Charcoal" };
+            var bgItems = new List<MenuItem>();
+            foreach (string c in bgColors)
+            {
+                string captured = c;
+                string tag = currentBg.Equals(captured, StringComparison.OrdinalIgnoreCase) ? " [ACTIVE]" : "";
+                bgItems.Add(new MenuItem($"{captured}{tag}", () =>
+                    WriteCustomDataKey(block, $"MadModBgColor_{surfaceIndex}", captured == "Default" ? null : captured)));
+            }
+
+            return new List<MenuItem>()
+    {
+        new MenuItem($"Font Size ({currentScale})", sizeItems),
+        new MenuItem($"Font Color ({currentFg})", fgItems),
+        new MenuItem($"Background ({currentBg})", bgItems)
+    };
+        }
+
+        public static Color ParseThemeColor(string name, Color fallback)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return fallback;
+            switch (name.Trim().ToLowerInvariant())
+            {
+                case "white": return Color.White;
+                case "cyan": return new Color(0, 225, 255);
+                case "green": return new Color(80, 255, 130);
+                case "amber": return new Color(255, 195, 50);
+                case "red": return new Color(255, 85, 85);
+                case "violet": return new Color(205, 140, 255);
+                case "black": return new Color(5, 8, 12, 245);
+                case "darknavy": return new Color(8, 22, 42, 235);
+                case "darkgreen": return new Color(8, 32, 18, 235);
+                case "darkred": return new Color(36, 10, 12, 235);
+                case "charcoal": return new Color(24, 28, 34, 235);
+                default: return fallback;
+            }
+        }
+
+        private static string ReadCustomDataKey(IMyTerminalBlock block, string key, string defaultValue)
+        {
+            if (block == null || string.IsNullOrWhiteSpace(block.CustomData)) return defaultValue;
+            string prefix = key + "=";
+            foreach (var raw in block.CustomData.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return line.Substring(prefix.Length).Trim();
+            }
+            return defaultValue;
+        }
+
+        private static void WriteCustomDataKey(IMyTerminalBlock block, string key, string valueOrNull)
+        {
+            if (block == null) return;
+            string prefix = key + "=";
+            var lines = new List<string>();
+            if (!string.IsNullOrWhiteSpace(block.CustomData))
+            {
+                foreach (var raw in block.CustomData.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!raw.Trim().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        lines.Add(raw);
+                }
+            }
+            if (!string.IsNullOrEmpty(valueOrNull))
+                lines.Add($"{key}={valueOrNull}");
+
+            block.CustomData = string.Join("\n", lines);
         }
 
         private static List<MenuItem> BuildLidarSubMenu(IMyCubeGrid grid, IMyGridTerminalSystem gts, GridNavState navState)

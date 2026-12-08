@@ -18,15 +18,25 @@ namespace MadMod
                 _states[lcdBlock.EntityId] = state;
             }
 
-            MenuItem rootMenu = MenuDefinition.BuildMenuTreeForGrid(lcdBlock.CubeGrid);
-
-    // DEBUG Temporary debug message in chat:
-    //string title;
-    //var items = state.GetCurrentItems(rootMenu, out title);
-    //MyAPIGateway.Utilities.ShowMessage("ServerExec", $"Cmd:{command} Page:{title} Idx:{state.SelectedIndex}/{items.Count}");
-    //END DEBUG
+            int surfaceIndex = ResolveMadMenuSurfaceIndex(lcdBlock);
+            MenuItem rootMenu = MenuDefinition.BuildMenuTreeForGrid(lcdBlock.CubeGrid, lcdBlock, surfaceIndex);
 
             state.ApplyCommand(command, rootMenu, executeBlockAction: true);
+        }
+
+        private static int ResolveMadMenuSurfaceIndex(IMyTerminalBlock block)
+        {
+            var provider = block as IMyTextSurfaceProvider;
+            if (provider != null)
+            {
+                for (int i = 0; i < provider.SurfaceCount; i++)
+                {
+                    var surf = provider.GetSurface(i);
+                    if (surf != null && surf.Script == "MadMod_CustomMenu")
+                        return i;
+                }
+            }
+            return 0;
         }
 
         public static void Clear()
