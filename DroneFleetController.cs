@@ -345,10 +345,13 @@ namespace MadMod
                 state = new DroneState { DroneGridId = droneGrid.EntityId };
                 _droneStates[droneGrid.EntityId] = state;
             }
-            var Block = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
             var moveBlock = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
             var offensiveBlock = GetFirstFunctionalBlock<IMyOffensiveCombatBlock>(droneGrid);
             var defensiveBlock = GetFirstFunctionalBlock<IMyDefensiveCombatBlock>(droneGrid);
+            var basicBlock = GetFirstFunctionalBlock<IMyBasicMissionBlock>(droneGrid);
+            EnsureAiBlockArmed(offensiveBlock);
+            EnsureAiBlockArmed(defensiveBlock);
+            EnsureAiBlockArmed(basicBlock);
 
             switch (cmd.Order)
             {
@@ -385,8 +388,6 @@ namespace MadMod
                     if (state.LeaderGridId == 0) return;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    SetAiBlockState(offensiveBlock, false);
-                    SetAiBlockState(defensiveBlock, false);
                     SetAiBlockState(moveBlock, false);
                     SetGridDampeners(droneGrid, true);
                     if (!state.HasFormationOffset)
@@ -405,8 +406,6 @@ namespace MadMod
                         return;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    SetAiBlockState(offensiveBlock, false);
-                    SetAiBlockState(defensiveBlock, false);
                     SetAiBlockState(moveBlock, false);
                     if (!state.HasFormationOffset)
                         CaptureFormationOffset(droneGrid, state);
@@ -421,8 +420,6 @@ namespace MadMod
                     if (!state.HasHomePosition) return;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    SetAiBlockState(offensiveBlock, false);
-                    SetAiBlockState(defensiveBlock, false);
                     SetAiBlockState(moveBlock, false);
                     SetGridDampeners(droneGrid, true);
                     state.CurrentOrder = DroneOrderType.ReturnHome;
@@ -431,58 +428,29 @@ namespace MadMod
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
                     state.PatrolWaypointIndex = 0;
-                    SetAiBlockState(offensiveBlock, false);
-                    SetAiBlockState(defensiveBlock, false);
                     SetAiBlockState(moveBlock, false);
                     SetGridDampeners(droneGrid, true);
                     state.CurrentOrder = DroneOrderType.Patrol;
-                    break;
-                case DroneOrderType.EnableOffensiveAI:
-                    ReleaseAllFlightOverrides(droneGrid);
-                    SetGridDampeners(droneGrid, true);
-                    SetAiBlockState(defensiveBlock, false);
-                    SetAiBlockState(moveBlock, true);
-                    SetAiBlockState(offensiveBlock, true);
-                    break;
-                case DroneOrderType.DisableOffensiveAI:
-                    SetAiBlockState(offensiveBlock, false);
-                    break;
-                case DroneOrderType.EnableDefensiveAI:
-                    ReleaseAllFlightOverrides(droneGrid);
-                    SetGridDampeners(droneGrid, true);
-                    SetAiBlockState(offensiveBlock, false);
-                    SetAiBlockState(moveBlock, true);
-                    SetAiBlockState(defensiveBlock, true);
-                    break;
-                case DroneOrderType.DisableDefensiveAI:
-                    SetAiBlockState(defensiveBlock, false);
-                    break;
-                case DroneOrderType.EnableMove:
-                    state.PropulsionEnabled = true;
-                    SetGridDampeners(droneGrid, true);
-                    break;
-                case DroneOrderType.DisableMove:
-                    state.PropulsionEnabled = false;
-                    ReleaseAllFlightOverrides(droneGrid);
-                    SetGridDampeners(droneGrid, true);
-                    break;
-                case DroneOrderType.SetHomePosition:
-                    if (cmd.HomePosition != Vector3D.Zero)
-                    {
-                        state.HomePosition = cmd.HomePosition;
-                        state.HasHomePosition = true;
-                    }
                     break;
                 case DroneOrderType.ClearHomePosition:
                     state.HomePosition = Vector3D.Zero;
                     state.HasHomePosition = false;
                     break;
+                case DroneOrderType.SetHomePosition:
+                    Vector3D homePos = cmd.HomePosition != Vector3D.Zero ? cmd.HomePosition : droneGrid.GetPosition();
+                    if (homePos != Vector3D.Zero)
+                    {
+                        state.HomePosition = homePos;
+                        state.HasHomePosition = true;
+                    }
+                    break;
                 case DroneOrderType.AddPatrolWaypoint:
-                    if (cmd.HomePosition != Vector3D.Zero)
+                    Vector3D wpPos = cmd.HomePosition != Vector3D.Zero ? cmd.HomePosition : droneGrid.GetPosition();
+                    if (wpPos != Vector3D.Zero)
                     {
                         if (state.PatrolWaypoints == null)
                             state.PatrolWaypoints = new List<Vector3D>();
-                        state.PatrolWaypoints.Add(cmd.HomePosition);
+                        state.PatrolWaypoints.Add(wpPos);
                     }
                     break;
                 case DroneOrderType.ClearPatrolWaypoints:
@@ -502,8 +470,6 @@ namespace MadMod
                     state.HasTargetDestination = true;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    SetAiBlockState(offensiveBlock, false);
-                    SetAiBlockState(defensiveBlock, false);
                     SetAiBlockState(moveBlock, false);
                     SetGridDampeners(droneGrid, true);
                     state.CurrentOrder = DroneOrderType.MoveToDestination;
@@ -516,8 +482,6 @@ namespace MadMod
                     {
                         state.IsInCombatOverride = false;
                         state.PropulsionEnabled = true;
-                        SetAiBlockState(offensiveBlock, false);
-                        SetAiBlockState(defensiveBlock, false);
                         SetAiBlockState(moveBlock, false);
                         SetGridDampeners(droneGrid, true);
                         state.CurrentOrder = DroneOrderType.ReturnHome;
@@ -529,7 +493,35 @@ namespace MadMod
                         SetGridDampeners(droneGrid, true);
                     }
                     break;
-
+                case DroneOrderType.ToggleMoveAI:
+                    if (moveBlock != null)
+                    {
+                        if (!moveBlock.Enabled)
+                        {
+                            moveBlock.Enabled = true;
+                            SetAiBehavior(moveBlock, state.IsInCombatOverride);
+                        }
+                        else
+                        {
+                            moveBlock.Enabled = false;
+                            SetAiBehavior(moveBlock, false);
+                            if (state.IsInCombatOverride)
+                            {
+                                state.IsInCombatOverride = false;
+                                DroneOrderType resumeOrder = state.PreCombatOrder != DroneOrderType.None
+                                    ? state.PreCombatOrder
+                                    : DroneOrderType.FollowLeader;
+                                ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                                {
+                                    Order = resumeOrder,
+                                    TargetDroneGridId = droneGrid.EntityId,
+                                    LeaderGridId = state.LeaderGridId
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    break;
             }
             SaveDroneStatesToWorldStorage();
             BroadcastFleetSyncToAllClients();
@@ -596,7 +588,6 @@ namespace MadMod
                 state.PropulsionEnabled = true;
                 state.CurrentOrder = DroneOrderType.FollowLeader;
                 SetAiBlockState(GetFirstFunctionalBlock<IMyFlightMovementBlock>(grid), false);
-                SetAiBlockState(GetFirstFunctionalBlock<IMyBasicMissionBlock>(grid), false);
                 SetGridDampeners(grid, true);
             }
         }
@@ -894,6 +885,8 @@ namespace MadMod
             else if (distSq <= 90000.0) approachMaxSpeed = 20.0;
 
             Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, destSlot);
+            navTarget = ApplyFleetProximityAvoidance(droneGrid, navTarget);
+            SetGridDampeners(droneGrid, false);
             FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.5);
 
             if (distSq > 625.0)
@@ -1007,12 +1000,7 @@ namespace MadMod
             double minSafeDist = Math.Max(15.0, leaderEnt.WorldVolume.Radius) + Math.Max(5.0, droneGrid.WorldVolume.Radius) + 25.0;
             Vector3D fromLeader = droneGrid.GetPosition() - leaderMatrix.Translation;
             double distToLeader = fromLeader.Length();
-            if (distToLeader < minSafeDist && distToLeader > 0.1)
-            {
-                Vector3D pushOut = fromLeader / distToLeader;
-                navTarget = leaderMatrix.Translation + (pushOut * (minSafeDist + 20.0));
-            }
-
+            navTarget = ApplyFleetProximityAvoidance(droneGrid, navTarget);
 
             SetGridDampeners(droneGrid, false);
             FlyGridToTarget(droneGrid, navTarget, leaderVel, maxSpeed: 100.0, brakingDecel: 4.5);
@@ -1102,6 +1090,8 @@ namespace MadMod
                 approachMaxSpeed = 15.0;
 
             Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, homeSlot);
+            navTarget = ApplyFleetProximityAvoidance(droneGrid, navTarget);
+            SetGridDampeners(droneGrid, false);
             FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.0);
 
             if (distSq > 625.0)
@@ -1113,33 +1103,55 @@ namespace MadMod
         private void UpdatePatrolPhysics(IMyCubeGrid droneGrid, DroneState state)
         {
             List<Vector3D> waypoints = (state.PatrolWaypoints != null && state.PatrolWaypoints.Count > 0)
-    ? state.PatrolWaypoints
-    : ParseWaypointsFromGrid(droneGrid);
+                ? state.PatrolWaypoints
+                : ParseWaypointsFromGrid(droneGrid);
+
+            // Fallback: if this drone has no personal waypoints, check if its assigned leader has patrol waypoints
+            if (waypoints.Count == 0 && state.LeaderGridId != 0)
+            {
+                DroneState leaderState;
+                if (_droneStates.TryGetValue(state.LeaderGridId, out leaderState) &&
+                    leaderState.PatrolWaypoints != null && leaderState.PatrolWaypoints.Count > 0)
+                {
+                    waypoints = leaderState.PatrolWaypoints;
+                }
+            }
 
             if (waypoints.Count == 0) return;
 
             int idx = state.PatrolWaypointIndex % waypoints.Count;
             Vector3D targetWp = waypoints[idx];
+
+            // If multiple drones share the same patrol route, offset by formation slot so they don't stack at the exact waypoint
+            if (state.HasFormationOffset)
+            {
+                targetWp += state.FormationLocalOffset;
+            }
+
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetWp);
 
-            if (distSq <= 1225.0 && droneGrid.Physics.LinearVelocity.LengthSquared() <= 100.0f)
+            if (distSq <= 1600.0 && droneGrid.Physics.LinearVelocity.LengthSquared() <= 144.0f)
             {
                 state.PatrolWaypointIndex = (idx + 1) % waypoints.Count;
                 targetWp = waypoints[state.PatrolWaypointIndex];
+                if (state.HasFormationOffset)
+                    targetWp += state.FormationLocalOffset;
                 distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetWp);
             }
 
             double patrolMaxSpeed = 50.0;
             if (distSq <= 5625.0)
-                patrolMaxSpeed = 8.0;
+                patrolMaxSpeed = 10.0;
             else if (distSq <= 62500.0)
-                patrolMaxSpeed = 20.0;
+                patrolMaxSpeed = 25.0;
 
             Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, targetWp);
+            navTarget = ApplyFleetProximityAvoidance(droneGrid, navTarget);
+
+            SetGridDampeners(droneGrid, false);
             FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: patrolMaxSpeed, brakingDecel: 5.0);
             FaceDirection(droneGrid, targetWp - droneGrid.GetPosition());
         }
-
         private Vector3D GetEffectiveNavigationTarget(IMyCubeGrid grid, DroneState state, Vector3D originalTargetPos)
         {
             if (grid?.Physics == null)
@@ -1183,6 +1195,68 @@ namespace MadMod
             }
 
             return originalTargetPos;
+        }
+
+        private Vector3D ApplyFleetProximityAvoidance(IMyCubeGrid droneGrid, Vector3D desiredTargetPos)
+        {
+            double myRadius = Math.Max(5.0, droneGrid.WorldVolume.Radius);
+            Vector3D myPos = droneGrid.GetPosition();
+            double searchRadius = myRadius + 250.0;
+
+            var sphere = new BoundingSphereD(myPos, searchRadius);
+            var nearbyEntities = MyAPIGateway.Entities.GetTopMostEntitiesInSphere(ref sphere);
+
+            Vector3D adjustedTarget = desiredTargetPos;
+
+            for (int i = 0; i < nearbyEntities.Count; i++)
+            {
+                var otherGrid = nearbyEntities[i] as IMyCubeGrid;
+                if (otherGrid == null || otherGrid.MarkedForClose || otherGrid.EntityId == droneGrid.EntityId)
+                    continue;
+
+                if (otherGrid.IsSameConstructAs(droneGrid) || !IsSameFleetHierarchy(droneGrid.EntityId, otherGrid.EntityId))
+                    continue;
+
+                double otherRadius = Math.Max(5.0, otherGrid.WorldVolume.Radius);
+                double minClearance = myRadius + otherRadius + 30.0;
+
+                Vector3D otherPos = otherGrid.GetPosition();
+                Vector3D toOther = otherPos - myPos;
+                double distToOther = toOther.Length();
+
+                // 1. If already inside the safety bubble, push radially outward
+                if (distToOther < minClearance && distToOther > 0.1)
+                {
+                    Vector3D pushDir = -toOther / distToOther;
+                    adjustedTarget = otherPos + (pushDir * (minClearance + 25.0));
+                    continue;
+                }
+
+                // 2. Check if the straight-line segment from myPos -> adjustedTarget passes through the safety bubble
+                Vector3D seg = adjustedTarget - myPos;
+                double segLen = seg.Length();
+                if (segLen > 1.0)
+                {
+                    Vector3D segDir = seg / segLen;
+                    double proj = Vector3D.Dot(toOther, segDir);
+                    if (proj > 0.0 && proj < segLen)
+                    {
+                        Vector3D closestPoint = myPos + (segDir * proj);
+                        Vector3D lateralVec = closestPoint - otherPos;
+                        double lateralDist = lateralVec.Length();
+
+                        if (lateralDist < minClearance)
+                        {
+                            Vector3D detourDir = lateralDist > 0.1
+                                ? (lateralVec / lateralDist)
+                                : Vector3D.Normalize(droneGrid.WorldMatrix.Up);
+                            adjustedTarget = otherPos + (detourDir * (minClearance + 30.0));
+                        }
+                    }
+                }
+            }
+
+            return adjustedTarget;
         }
         private bool IsSameFleetHierarchy(long gridA, long gridB)
         {
@@ -1567,30 +1641,47 @@ namespace MadMod
         {
             if (droneGrid == null || droneGrid.BigOwners == null || droneGrid.BigOwners.Count == 0)
                 return;
+
+            var move = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
+            if (move == null || !move.IsWorking)
+            {
+                // AI Move block is powered off -> MadMod keeps full flight control
+                if (state.IsInCombatOverride)
+                {
+                    state.IsInCombatOverride = false;
+                    BroadcastFleetSyncToAllClients();
+                    OnFleetStateUpdated?.Invoke();
+                }
+                return;
+            }
+
             var offensive = GetFirstFunctionalBlock<IMyOffensiveCombatBlock>(droneGrid);
             var defensive = GetFirstFunctionalBlock<IMyDefensiveCombatBlock>(droneGrid);
-            IMyFunctionalBlock armedCombatBlock = IsAiBehaviorActive(offensive) ? (IMyFunctionalBlock)offensive
-    : IsAiBehaviorActive(defensive) ? (IMyFunctionalBlock)defensive
-    : null;
-            if (armedCombatBlock == null)
+            var basic = GetFirstFunctionalBlock<IMyBasicMissionBlock>(droneGrid);
+
+            // Keep Offensive, Defensive, and Basic Mission blocks powered on with AI Behavior active
+            EnsureAiBlockArmed(offensive);
+            EnsureAiBlockArmed(defensive);
+            EnsureAiBlockArmed(basic);
+
+            if (offensive == null && defensive == null)
                 return;
+
             long ownerId = droneGrid.BigOwners[0];
             double scanRadius = state.IsInCombatOverride ? 2700.0 : 2500.0;
             bool enemyNearby = HasHostileGridInRange(droneGrid.GetPosition(), scanRadius, ownerId);
+
             if (enemyNearby && !state.IsInCombatOverride)
             {
                 if (state.CurrentOrder == DroneOrderType.FollowLeader ||
-                state.CurrentOrder == DroneOrderType.Coast ||
-                state.CurrentOrder == DroneOrderType.Patrol)
+                    state.CurrentOrder == DroneOrderType.Coast ||
+                    state.CurrentOrder == DroneOrderType.Patrol)
                 {
                     state.PreCombatOrder = state.CurrentOrder;
                     state.IsInCombatOverride = true;
                     ReleaseAllFlightOverrides(droneGrid);
                     SetGridDampeners(droneGrid, true);
-                    var move = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
-                    SetAiBlockState(move, true);
-                    if (armedCombatBlock.GetProperty("ActivateBehavior") != null)
-                        armedCombatBlock.SetValueBool("ActivateBehavior", true);
+                    SetAiBehavior(move, true);
                     BroadcastFleetSyncToAllClients();
                     OnFleetStateUpdated?.Invoke();
                 }
@@ -1598,19 +1689,39 @@ namespace MadMod
             else if (!enemyNearby && state.IsInCombatOverride)
             {
                 state.IsInCombatOverride = false;
-                if (armedCombatBlock.GetProperty("ActivateBehavior") != null)
-                    armedCombatBlock.SetValueBool("ActivateBehavior", false);
-                var move = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
-                SetAiBlockState(move, false);
+                SetAiBehavior(move, false);
                 DroneOrderType resumeOrder = state.PreCombatOrder != DroneOrderType.None
-                ? state.PreCombatOrder
-                : DroneOrderType.FollowLeader;
+                    ? state.PreCombatOrder
+                    : DroneOrderType.FollowLeader;
                 ExecuteDroneOrder(droneGrid, new DroneCommandPayload
                 {
                     Order = resumeOrder,
                     TargetDroneGridId = droneGrid.EntityId,
                     LeaderGridId = state.LeaderGridId
                 });
+            }
+        }
+
+        private void EnsureAiBlockArmed(IMyFunctionalBlock block)
+        {
+            if (block == null) return;
+            if (!block.Enabled)
+                block.Enabled = true;
+            SetAiBehavior(block, true);
+        }
+
+        private void SetAiBehavior(IMyFunctionalBlock block, bool active)
+        {
+            if (block == null) return;
+            if (block.GetProperty("ActivateBehavior") != null)
+            {
+                block.SetValueBool("ActivateBehavior", active);
+            }
+            else
+            {
+                var action = block.GetActionWithName(active ? "ActivateBehavior_On" : "ActivateBehavior_Off");
+                if (action != null)
+                    action.Apply(block);
             }
         }
 

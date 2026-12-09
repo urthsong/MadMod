@@ -92,6 +92,7 @@ namespace MadMod
             ? "Flight Mode: Single-Axis"
             : "Flight Mode: Standard";
 
+            var moveAiLabel = GetMoveAiLabel(grid);
 
             var navSubMenu = new List<MenuItem>()
             {
@@ -128,12 +129,7 @@ namespace MadMod
                 new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(grid, DroneOrderType.AddPatrolWaypoint)),
                 new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(grid, DroneOrderType.ClearPatrolWaypoints)),
                 new MenuItem(fleetPatrolLabel, () => SendFleetOrder(grid, DroneOrderType.Patrol)),
-                new MenuItem("Enable Offensive AI", () => SendFleetOrder(grid, DroneOrderType.EnableOffensiveAI)),
-                new MenuItem("Disable Offensive AI", () => SendFleetOrder(grid, DroneOrderType.DisableOffensiveAI)),
-                new MenuItem("Enable Defensive AI", () => SendFleetOrder(grid, DroneOrderType.EnableDefensiveAI)),
-                new MenuItem("Disable Defensive AI", () => SendFleetOrder(grid, DroneOrderType.DisableDefensiveAI)),
-                new MenuItem("Enable Move", () => SendFleetOrder(grid, DroneOrderType.EnableMove)),
-                new MenuItem("Disable Move", () => SendFleetOrder(grid, DroneOrderType.DisableMove))
+                new MenuItem(moveAiLabel, () => SendFleetOrder(grid, DroneOrderType.ToggleMoveAI)),
             };
             rootItems.Add(new MenuItem("Drones", droneSubMenu));
 
@@ -468,6 +464,7 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
                         SendFleetOrder(commandGrid, DroneOrderType.AssignLeader, targetId, candidateId)));
                 }
 
+                var moveAiLabel = GetMoveAiLabel(targetGrid);
 
                 var singleShipCommands = new List<MenuItem>()
 {
@@ -484,12 +481,7 @@ new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrder
 new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)),
 new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
 new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)),
-new MenuItem("Enable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableOffensiveAI, targetId)),
-new MenuItem("Disable Offensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableOffensiveAI, targetId)),
-new MenuItem("Enable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.EnableDefensiveAI, targetId)),
-new MenuItem("Disable Defensive AI", () => SendFleetOrder(commandGrid, DroneOrderType.DisableDefensiveAI, targetId)),
-new MenuItem("Enable Move", () => SendFleetOrder(commandGrid, DroneOrderType.EnableMove, targetId)),
-new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.DisableMove, targetId))
+new MenuItem(moveAiLabel, () => SendFleetOrder(commandGrid, DroneOrderType.ToggleMoveAI, targetId)),
 };
                 shipItems.Add(new MenuItem(displayLabel, singleShipCommands));
             }
@@ -521,6 +513,22 @@ new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.Di
             };
             GridCommsSession.Instance.TrySendMessage(antennas[0], DroneFleetController.DroneCommandChannel, netWrapper);
         }
+
+        private static string GetMoveAiLabel(IMyCubeGrid grid)
+        {
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            var moveAis = new List<IMyFlightMovementBlock>();
+            gts.GetBlocksOfType(moveAis, b => b.CubeGrid == grid && b.IsFunctional);
+            if (moveAis.Count > 0)
+            {
+                if (moveAis[0].Enabled)
+                    return "Toggle Move AI [ENABLED]";
+                else
+                    return "Toggle Move AI [DISABLED]";
+            }
+            return "Toggle Move AI [NO MOVE AI BLOCK]";
+        }
+
         private static void SendFleetOrder(IMyCubeGrid commandGrid, DroneOrderType order, long targetDroneId = 0, long overrideLeaderId = 0)
         {
             if (!MyAPIGateway.Session.IsServer || GridCommsSession.Instance == null)
@@ -530,12 +538,19 @@ new MenuItem("Disable Move", () => SendFleetOrder(commandGrid, DroneOrderType.Di
             var antennas = new List<IMyRadioAntenna>();
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
             if (antennas.Count == 0) return;
+
+            // When adding a patrol waypoint for a specific drone (targetDroneId != 0), pass Vector3D.Zero
+            // so DroneFleetController records that drone's own current coordinates instead of the command ship's.
+            Vector3D refPos = (order == DroneOrderType.AddPatrolWaypoint && targetDroneId != 0)
+                ? Vector3D.Zero
+                : commandGrid.GetPosition() + (commandGrid.WorldMatrix.Up * 50.0);
+
             var cmdPayload = new DroneCommandPayload
             {
                 Order = order,
                 TargetDroneGridId = targetDroneId,
                 LeaderGridId = overrideLeaderId != 0 ? overrideLeaderId : commandGrid.EntityId,
-                HomePosition = commandGrid.GetPosition() + (commandGrid.WorldMatrix.Up * 50.0)
+                HomePosition = refPos
             };
             var netWrapper = new CommsNetPacket
             {
