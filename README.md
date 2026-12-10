@@ -1,14 +1,16 @@
 # **MADMOD**
-## Master Attack Drones is a MOD for Space Engineers
+## Master Attack Drones is a software modification (MOD) for Space Engineers
 
-**To clone project: git clone https://github.com/urthsong/MadMod**
+***To clone project:*** **git clone git@github.com:urthsong/madmod.git**
 
 Use chat command ***/madmod help*** for quick summary of commands.<br>
-Use ***/madmod show*** for value of configuration properties.
+Use ***/madmod show*** to get values of configuration properties.
+
+***Special thanks to Keen Software House for the incredible game, Malware for the Visual Studio Code support, Steam GE contributors for making everything work in my Linux environment, and Gemini, for its ever patient consulting advice and expertise ;p***
 
 # MadMod — Fleet Command, Lidar Navigation & Dual-Mode Autopilot
 
-**MadMod** brings interactive, themeable LCD/Cockpit menus, long-range Lidar raycast targeting with moving-target tracking, dual-mode self-ship autopilot (`Standard` 6-Axis & `Single-Axis` Flip-and-Burn), Remote Control drone hotbar actions, and hierarchical autonomous drone squadron management to Space Engineers.  The mod simulates the programmable block communication implementation with delays from a speed of light limit (configurable).
+**MadMod** brings interactive, themeable LCD/Cockpit menus, long-range Lidar raycast targeting with moving-target tracking, dual-mode self-ship autopilot (`Standard` 6-Axis & `Single-Axis` Flip-and-Burn), Remote Control drone hotbar actions, and hierarchical autonomous drone squadron management to Space Engineers.  The mod simulates the intergrid communication (IGC) system used by the programmable block with delays (from a configurable speed of light limit).
 
 ---
 
@@ -69,6 +71,7 @@ Use ***/madmod show*** for value of configuration properties.
    * **Align To** to point your nose at a static target or continuously track a moving ship.
    * **Toggle Flight Mode** to switch between **Flight Mode: Standard** and **Flight Mode: Single-Axis**.
    * **Move** to engage autopilot (select **Move** again at any time to cancel and release overrides).
+6. When using the camera, if you use the the panning feature, don't scan until you exit the camera view or you will not get scanning output.
 
 ### 3. Commanding a Drone Squadron & Remote Patrol Setup
 1. Open **Drones -> Assign All Reachable Drones** to adopt all friendly ships in antenna range, or open **Drones -> Drone Network -> [Ship Name]** to inspect **Telemetry**, assign a specific leader (`This Ship` or a subordinate squad leader), toggle **Toggle Move AI**, or manage an individual drone.
@@ -80,6 +83,7 @@ Use ***/madmod show*** for value of configuration properties.
    * **Follow Leader / Stop Follow** (toggle `Z` dampeners off in space to coast automatically with `[COAST]`).
    * **Set Home Position / Return Home:** Parks drones in a collision-free radial ring around your home coordinate.
    * **Nav -> Lidar -> Send Destin / Clear Destin:** Dispatches your active destination or last Lidar scan (including live moving-target tracking) directly to all assigned drones.
+5. This MOD provides basic collision detection, but underpowered drones are problematic.  For best results, plenty of thrust in all six directions is ideal.
 
 ---
 
