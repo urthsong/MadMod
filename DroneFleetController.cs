@@ -19,6 +19,7 @@ namespace MadMod
         public const string DroneCommandChannel = "DRONE_CMD";
         private const string DroneSaveFileName = "MadModDroneStates.xml";
         private const ushort FleetSyncChannelId = 49282;
+        private const ushort RemoteActionChannelId = 49284;
 
         public static event Action OnFleetStateUpdated;
 
@@ -30,6 +31,7 @@ namespace MadMod
             try
             {
                 Instance = this;
+                MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(RemoteActionChannelId, OnRemoteActionReceived);
                 MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(FleetSyncChannelId, OnFleetSyncReceived);
 
                 if (MyAPIGateway.Session.IsServer)
@@ -72,6 +74,7 @@ namespace MadMod
             try
             {
                 MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(FleetSyncChannelId, OnFleetSyncReceived);
+                MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(RemoteActionChannelId, OnRemoteActionReceived);
 
                 if (MyAPIGateway.Session != null && MyAPIGateway.Session.IsServer && GridCommsSession.Instance != null)
                 {
@@ -179,6 +182,166 @@ namespace MadMod
                     OnFleetStateUpdated?.Invoke();
                 }
                 catch { }
+            }
+        }
+
+        public void SendRemoteDroneAction(long droneGridId, DroneRemoteActionType action)
+        {
+            if (droneGridId == 0) return;
+            var pkt = new DroneRemoteActionPacket
+            {
+                DroneGridId = droneGridId,
+                Action = action
+            };
+
+            if (MyAPIGateway.Session.IsServer)
+            {
+                ProcessRemoteDroneActionOnServer(pkt, MyAPIGateway.Multiplayer.MyId);
+            }
+            else
+            {
+                byte[] bytes = MyAPIGateway.Utilities.SerializeToBinary(pkt);
+                MyAPIGateway.Multiplayer.SendMessageToServer(RemoteActionChannelId, bytes, reliable: true);
+            }
+        }
+
+        private void OnRemoteActionReceived(ushort handlerId, byte[] rawBytes, ulong senderSteamId, bool isFromServer)
+        {
+            if (!MyAPIGateway.Session.IsServer || isFromServer || rawBytes == null || rawBytes.Length == 0)
+                return;
+
+            try
+            {
+                var pkt = MyAPIGateway.Utilities.SerializeFromBinary<DroneRemoteActionPacket>(rawBytes);
+                if (pkt != null)
+                    ProcessRemoteDroneActionOnServer(pkt, senderSteamId);
+            }
+            catch { }
+        }
+
+        private void ProcessRemoteDroneActionOnServer(DroneRemoteActionPacket pkt, ulong senderSteamId)
+        {
+            var rawGrid = MyAPIGateway.Entities.GetEntityById(pkt.DroneGridId) as IMyCubeGrid;
+            if (rawGrid == null || rawGrid.MarkedForClose) return;
+
+            var droneGrid = rawGrid.GetTopMostParent() as IMyCubeGrid ?? rawGrid;
+
+            long playerId = MyAPIGateway.Players.TryGetIdentityId(senderSteamId);
+            if (playerId != 0)
+            {
+                var rel = GetGridRelationToPlayer(droneGrid, playerId);
+                if (rel == MyRelationsBetweenPlayerAndBlock.Enemies || rel == MyRelationsBetweenPlayerAndBlock.Neutral)
+                    return;
+            }
+
+            DroneState state;
+            _droneStates.TryGetValue(droneGrid.EntityId, out state);
+            long leaderId = state != null ? state.LeaderGridId : 0;
+
+            string feedback = null;
+            switch (pkt.Action)
+            {
+                case DroneRemoteActionType.AddPatrolWaypoint:
+                    ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                    {
+                        Order = DroneOrderType.AddPatrolWaypoint,
+                        TargetDroneGridId = droneGrid.EntityId,
+                        LeaderGridId = leaderId,
+                        HomePosition = Vector3D.Zero // Uses droneGrid.GetPosition()
+                    });
+                    int wpCount = GetPatrolWaypointCount(droneGrid.EntityId);
+                    feedback = $"{droneGrid.DisplayName}: Added Patrol Waypoint #{wpCount}";
+                    break;
+
+                case DroneRemoteActionType.ClearPatrolWaypoints:
+                    ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                    {
+                        Order = DroneOrderType.ClearPatrolWaypoints,
+                        TargetDroneGridId = droneGrid.EntityId,
+                        LeaderGridId = leaderId
+                    });
+                    feedback = $"{droneGrid.DisplayName}: Cleared Patrol Waypoints";
+                    break;
+
+                case DroneRemoteActionType.TogglePatrol:
+                    if (state != null && state.CurrentOrder == DroneOrderType.Patrol)
+                    {
+                        ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                        {
+                            Order = DroneOrderType.StopFollow,
+                            TargetDroneGridId = droneGrid.EntityId,
+                            LeaderGridId = leaderId
+                        });
+                        feedback = $"{droneGrid.DisplayName}: Patrol Stopped";
+                    }
+                    else
+                    {
+                        int count = GetPatrolWaypointCount(droneGrid.EntityId);
+                        if (count == 0)
+                        {
+                            feedback = $"{droneGrid.DisplayName}: No patrol waypoints set!";
+                        }
+                        else
+                        {
+                            ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                            {
+                                Order = DroneOrderType.Patrol,
+                                TargetDroneGridId = droneGrid.EntityId,
+                                LeaderGridId = leaderId
+                            });
+                            feedback = $"{droneGrid.DisplayName}: Patrol Started ({count} WPs)";
+                        }
+                    }
+                    break;
+
+                case DroneRemoteActionType.FollowLeader:
+                    if (leaderId == 0)
+                    {
+                        feedback = $"{droneGrid.DisplayName}: No leader assigned!";
+                    }
+                    else
+                    {
+                        ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                        {
+                            Order = DroneOrderType.FollowLeader,
+                            TargetDroneGridId = droneGrid.EntityId,
+                            LeaderGridId = leaderId
+                        });
+                        feedback = $"{droneGrid.DisplayName}: Following Leader";
+                    }
+                    break;
+
+                case DroneRemoteActionType.ReturnHome:
+                    if (state == null || !state.HasHomePosition)
+                    {
+                        feedback = $"{droneGrid.DisplayName}: No home position set!";
+                    }
+                    else
+                    {
+                        ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                        {
+                            Order = DroneOrderType.ReturnHome,
+                            TargetDroneGridId = droneGrid.EntityId,
+                            LeaderGridId = leaderId
+                        });
+                        feedback = $"{droneGrid.DisplayName}: Returning Home";
+                    }
+                    break;
+
+                case DroneRemoteActionType.StopHold:
+                    ExecuteDroneOrder(droneGrid, new DroneCommandPayload
+                    {
+                        Order = DroneOrderType.StopFollow,
+                        TargetDroneGridId = droneGrid.EntityId,
+                        LeaderGridId = leaderId
+                    });
+                    feedback = $"{droneGrid.DisplayName}: Holding Position";
+                    break;
+            }
+
+            if (!string.IsNullOrEmpty(feedback) && senderSteamId == MyAPIGateway.Multiplayer.MyId)
+            {
+                MyAPIGateway.Utilities.ShowMessage("MadMod Drone", feedback);
             }
         }
 
@@ -467,6 +630,7 @@ namespace MadMod
                 case DroneOrderType.MoveToDestination:
                     if (cmd.HomePosition == Vector3D.Zero) return;
                     state.TargetDestination = cmd.HomePosition;
+                    state.TargetEntityId = cmd.TargetEntityId;
                     state.HasTargetDestination = true;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
@@ -478,6 +642,7 @@ namespace MadMod
                 case DroneOrderType.ClearDestination:
                     state.HasTargetDestination = false;
                     state.TargetDestination = Vector3D.Zero;
+                    state.TargetEntityId = 0;
                     if (state.HasHomePosition)
                     {
                         state.IsInCombatOverride = false;
@@ -864,10 +1029,34 @@ namespace MadMod
                 : 80.0;
             int slotIndex = (int)(Math.Abs(state.DroneGridId) % 12);
             double angleRad = slotIndex * (Math.PI * 2.0 / 12.0);
-            Vector3D destSlot = state.TargetDestination + new Vector3D(Math.Cos(angleRad) * radius, 25.0, Math.Sin(angleRad) * radius);
 
+            IMyEntity targetEnt = null;
+            var targetVel = Vector3D.Zero;
+            if (state.TargetEntityId != 0)
+            {
+                if (MyAPIGateway.Entities.TryGetEntityById(state.TargetEntityId, out targetEnt) && !targetEnt.MarkedForClose && targetEnt.Physics != null)
+                {
+                    IMyEntity rootTarget = targetEnt.GetTopMostParent() ?? targetEnt;
+                    state.TargetDestination = rootTarget.GetPosition();
+                    state.TargetDestination = rootTarget.WorldVolume.Center;
+                    targetVel = rootTarget.Physics != null ? (Vector3D)rootTarget.Physics.LinearVelocity : Vector3D.Zero;
+                }
+            }
+
+            Vector3D destSlot = state.TargetDestination + new Vector3D(Math.Cos(angleRad) * radius, 25.0, Math.Sin(angleRad) * radius);
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), destSlot);
             float speedSq = droneGrid.Physics.LinearVelocity.LengthSquared();
+
+            if (state.TargetEntityId == 0 && distSq <= 400.0 && speedSq <= 2.25f)
+            {
+                ReleaseAllFlightOverrides(droneGrid);
+                SetGridDampeners(droneGrid, true);
+                state.CurrentOrder = DroneOrderType.None;
+                SaveDroneStatesToWorldStorage();
+                BroadcastFleetSyncToAllClients();
+                OnFleetStateUpdated?.Invoke();
+                return;
+            }
 
             if (distSq <= 400.0 && speedSq <= 2.25f)
             {
@@ -887,7 +1076,7 @@ namespace MadMod
             Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, destSlot);
             navTarget = ApplyFleetProximityAvoidance(droneGrid, navTarget);
             SetGridDampeners(droneGrid, false);
-            FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.5);
+            FlyGridToTarget(droneGrid, navTarget, targetVel, maxSpeed: approachMaxSpeed, brakingDecel: 4.5);
 
             if (distSq > 625.0)
                 FaceDirection(droneGrid, navTarget - droneGrid.GetPosition());

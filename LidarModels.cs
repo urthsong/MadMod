@@ -114,9 +114,13 @@ namespace MadMod
         [ProtoMember(10)]
         public double StandoffOverrideMeters;
 
-        [ProtoMember(11)] 
+        [ProtoMember(11)]
         public bool IsAligningToTarget;
-        [ProtoMember(12)] public SelfFlightMode FlightMode;
+        [ProtoMember(12)]
+        public SelfFlightMode FlightMode;
+
+        [ProtoMember(13)]
+        public long TrackedEntityId;
     }
 
     [ProtoContract]
@@ -142,6 +146,8 @@ namespace MadMod
         public double StandoffOverrideMeters;
         public bool IsAligningToTarget;
         public SelfFlightMode FlightMode;
+        public long TrackedEntityId;
+        public Vector3D LastKnownTargetVelocity;
     }
     public class PlayerShipStandoffEntry
     {

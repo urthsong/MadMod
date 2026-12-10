@@ -21,6 +21,10 @@ namespace MadMod
         public static event Action OnNavStateUpdated;
         private readonly Dictionary<long, GridNavState> _navStates = new Dictionary<long, GridNavState>();
         private int _tickCounter;
+        private long _lastPannedCameraId;
+        private float _lastPannedPitchDeg;
+        private float _lastPannedYawDeg;
+        private int _lastPannedTick;
 
         public override void LoadData()
         {
@@ -84,29 +88,29 @@ namespace MadMod
             }
         }
 
-        // --- Manual Destination Entry via Chat: /madmod dest <GPS string OR X Y Z> ---
+        // --- Manual Destination & Standoff Entry via Chat ---
         private void OnChatMessageEntered(string messageText, ref bool sendToOthers)
         {
             if (string.IsNullOrWhiteSpace(messageText)) return;
             string trimmed = messageText.Trim();
-            sendToOthers = false;
 
             bool isStandoffCmd = trimmed.StartsWith("/madmod shipstandoff ", StringComparison.OrdinalIgnoreCase);
             bool isDestCmd = trimmed.StartsWith("/madmod dest ", StringComparison.OrdinalIgnoreCase);
             if (!isStandoffCmd && !isDestCmd)
                 return;
 
+            sendToOthers = false;
+
             var controlledBlock = MyAPIGateway.Session?.ControlledObject as IMyTerminalBlock;
             var grid = controlledBlock?.CubeGrid;
             if (grid == null)
             {
-                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "You must be seated in a ship to set its standoff.");
+                MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "You must be seated in a ship to set its standoff or destination.");
                 return;
             }
 
-            if (trimmed.StartsWith("/madmod shipstandoff ", StringComparison.OrdinalIgnoreCase))
+            if (isStandoffCmd)
             {
-
                 string arg = trimmed.Substring("/madmod shipstandoff ".Length).Trim();
                 double meters;
                 if (arg.Equals("default", StringComparison.OrdinalIgnoreCase) || arg.Equals("clear", StringComparison.OrdinalIgnoreCase))
@@ -124,7 +128,7 @@ namespace MadMod
                     MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Usage: /madmod shipstandoff <meters>  OR  /madmod shipstandoff default");
                 }
             }
-            else if (trimmed.StartsWith("/madmod dest ", StringComparison.OrdinalIgnoreCase))
+            else if (isDestCmd)
             {
                 string rawArgs = trimmed.Substring("/madmod dest ".Length).Trim();
                 Vector3D coords;
@@ -220,6 +224,8 @@ namespace MadMod
                             st.IsSelfMoving = e.IsSelfMoving;
                             st.StandoffOverrideMeters = e.StandoffOverrideMeters;
                             st.IsAligningToTarget = e.IsAligningToTarget;
+                            st.FlightMode = e.FlightMode;
+                            st.TrackedEntityId = e.TrackedEntityId;
                         }
                     }
                     OnNavStateUpdated?.Invoke();
@@ -227,11 +233,9 @@ namespace MadMod
                 catch { }
             }
         }
-
         private void BroadcastNavSync()
         {
             if (!MyAPIGateway.Session.IsServer) return;
-
             var sync = new GridNavSyncPacket();
             foreach (var kvp in _navStates)
             {
@@ -249,14 +253,14 @@ namespace MadMod
                     MyDestinationLabel = s.MyDestinationLabel,
                     IsSelfMoving = s.IsSelfMoving,
                     StandoffOverrideMeters = s.StandoffOverrideMeters,
-                    IsAligningToTarget = s.IsAligningToTarget
+                    IsAligningToTarget = s.IsAligningToTarget,
+                    FlightMode = s.FlightMode,
+                    TrackedEntityId = s.TrackedEntityId
                 });
             }
-
             byte[] bytes = MyAPIGateway.Utilities.SerializeToBinary(sync);
             var players = new List<IMyPlayer>();
             MyAPIGateway.Players.GetPlayers(players);
-
             foreach (var p in players)
             {
                 if (!p.IsBot && p.SteamUserId != MyAPIGateway.Multiplayer.MyId)
@@ -266,7 +270,6 @@ namespace MadMod
             }
             OnNavStateUpdated?.Invoke();
         }
-
         private void UpdateCameraChargeCache(GridNavState state)
         {
             if (state.SelectedCameraId == 0)
@@ -286,7 +289,6 @@ namespace MadMod
                 state.AvailableScanRange = 0;
             }
         }
-
         // --- Server Command Execution ---
         private void ProcessNavCommandOnServer(NavCommandPacket cmd, ulong senderSteamId)
         {
@@ -296,7 +298,6 @@ namespace MadMod
                 BroadcastNavSync();
                 return;
             }
-
             var grid = MyAPIGateway.Entities.GetEntityById(cmd.GridEntityId) as IMyCubeGrid;
             if (grid == null || grid.MarkedForClose) return;
             long playerId = MyAPIGateway.Players.TryGetIdentityId(senderSteamId);
@@ -331,7 +332,7 @@ namespace MadMod
                     state.LastScan = new LidarScanRecord();
                     break;
                 case NavCommandType.ClearFleetDestin:
-                    SendFleetDestinationOrder(grid, DroneOrderType.ClearDestination, Vector3D.Zero);
+                    SendFleetDestinationOrder(grid, DroneOrderType.ClearDestination, Vector3D.Zero, 0);
                     break;
                 case NavCommandType.SetMyDestinCoords:
                     state.HasMyDestination = true;
@@ -339,11 +340,15 @@ namespace MadMod
                     state.MyDestinationLabel = string.IsNullOrWhiteSpace(cmd.TargetLabel)
                     ? $"{cmd.TargetCoords.X:F0},{cmd.TargetCoords.Y:F0},{cmd.TargetCoords.Z:F0}"
                     : cmd.TargetLabel;
+                    state.TrackedEntityId = 0;
+                    state.LastKnownTargetVelocity = Vector3D.Zero;
                     break;
                 case NavCommandType.ClearMyDestin:
                     state.HasMyDestination = false;
                     state.MyDestination = Vector3D.Zero;
                     state.MyDestinationLabel = "";
+                    state.TrackedEntityId = 0;
+                    state.LastKnownTargetVelocity = Vector3D.Zero;
                     state.IsAligningToTarget = false;
                     if (state.IsSelfMoving)
                     {
@@ -393,27 +398,30 @@ namespace MadMod
                     }
                     break;
                 case NavCommandType.ToggleFlightMode:
-                    {
-                        state.FlightMode = state.FlightMode == SelfFlightMode.Standard ? SelfFlightMode.SingleAxis : SelfFlightMode.Standard;
-                    }
+                    state.FlightMode = state.FlightMode == SelfFlightMode.Standard
+                    ? SelfFlightMode.SingleAxis
+                    : SelfFlightMode.Standard;
                     break;
                 case NavCommandType.SendDestinToFleet:
                     {
                         Vector3D fleetTarget = Vector3D.Zero;
+                        long fleetEntityId = 0;
                         if (state.HasMyDestination && state.MyDestination != Vector3D.Zero)
                         {
                             fleetTarget = state.MyDestination;
+                            fleetEntityId = state.TrackedEntityId;
                         }
                         else if (state.LastScan != null && state.LastScan.HasData)
                         {
                             fleetTarget = state.LastScan.HitPosition != Vector3D.Zero
-                                ? state.LastScan.HitPosition
-                                : state.LastScan.Position;
+                            ? state.LastScan.HitPosition
+                            : state.LastScan.Position;
+                            bool isDynamic = IsTrackableDynamicEntity(state.LastScan);
+                            fleetEntityId = isDynamic ? state.LastScan.EntityId : 0;
                         }
-
                         if (fleetTarget != Vector3D.Zero)
                         {
-                            SendFleetDestinationOrder(grid, DroneOrderType.MoveToDestination, fleetTarget);
+                            SendFleetDestinationOrder(grid, DroneOrderType.MoveToDestination, fleetTarget, fleetEntityId);
                         }
                         else
                         {
@@ -427,16 +435,30 @@ namespace MadMod
                         state.HasMyDestination = true;
                         state.MyDestination = state.LastScan.HitPosition != Vector3D.Zero ? state.LastScan.HitPosition : state.LastScan.Position;
                         state.MyDestinationLabel = state.LastScan.EntityName;
+                        bool isDynamic = IsTrackableDynamicEntity(state.LastScan);
+                        state.TrackedEntityId = isDynamic ? state.LastScan.EntityId : 0;
+                        state.LastKnownTargetVelocity = isDynamic ? state.LastScan.Velocity : Vector3D.Zero;
                     }
                     else
                     {
                         SendChatToPlayer(senderSteamId, "Cannot Set My Destin: No valid Lidar scan contact.");
                     }
                     break;
-
             }
             BroadcastNavSync();
         }
+        private bool IsTrackableDynamicEntity(LidarScanRecord scan)
+        {
+            if (scan == null || scan.EntityId == 0) return false;
+            if (string.Equals(scan.EntityType, "Asteroid", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(scan.EntityType, "Planet", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(scan.EntityType, "None", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            return true;
+        }
+
         private void ExecuteLidarRaycast(IMyCubeGrid grid, GridNavState state, ulong senderSteamId)
         {
             var cam = MyAPIGateway.Entities.GetEntityById(state.SelectedCameraId) as IMyCameraBlock;
@@ -447,16 +469,39 @@ namespace MadMod
             }
             if (!cam.EnableRaycast)
                 cam.EnableRaycast = true;
+
             double range = state.ScanRangeMeters;
             if (cam.RaycastDistanceLimit > 0 && range > cam.RaycastDistanceLimit)
                 range = cam.RaycastDistanceLimit;
+
             state.AvailableScanRange = cam.AvailableScanRange;
             if (!cam.CanScan(range))
             {
                 SendChatToPlayer(senderSteamId, $"Camera charging: {cam.AvailableScanRange:F0}m / {range:F0}m ready.");
                 return;
             }
-            Sandbox.ModAPI.Ingame.MyDetectedEntityInfo info = cam.Raycast(range);
+
+            float pitchDeg = 0f;
+            float yawDeg = 0f;
+
+            // If the player is actively looking through this camera, convert their panned view vector to local pitch/yaw degrees
+            if (MyAPIGateway.Session?.CameraController == cam && MyAPIGateway.Session?.Camera != null)
+            {
+                Vector3D viewForward = MyAPIGateway.Session.Camera.WorldMatrix.Forward;
+                MatrixD invCamRot = MatrixD.Transpose(cam.WorldMatrix.GetOrientation());
+                Vector3D localLook = Vector3D.TransformNormal(viewForward, invCamRot);
+
+                double coneLimit = cam.RaycastConeLimit > 0 ? cam.RaycastConeLimit : 45.0;
+                pitchDeg = MathHelper.Clamp((float)MathHelper.ToDegrees(Math.Atan2(localLook.Y, -localLook.Z)), (float)-coneLimit, (float)coneLimit);
+                yawDeg = MathHelper.Clamp((float)MathHelper.ToDegrees(Math.Atan2(-localLook.X, -localLook.Z)), (float)-coneLimit, (float)coneLimit);
+            }
+            else if (_lastPannedCameraId == cam.EntityId && (_tickCounter - _lastPannedTick) <= 600)
+            {
+                pitchDeg = _lastPannedPitchDeg;
+                yawDeg = _lastPannedYawDeg;
+            }
+
+            Sandbox.ModAPI.Ingame.MyDetectedEntityInfo info = cam.Raycast(range, pitchDeg, yawDeg);
             if (info.IsEmpty())
             {
                 state.LastScan = new LidarScanRecord
@@ -469,6 +514,7 @@ namespace MadMod
                 };
                 return;
             }
+
             Vector3D hitPos = info.HitPosition ?? info.Position;
             state.LastScan = new LidarScanRecord
             {
@@ -483,7 +529,7 @@ namespace MadMod
                 DistanceMeters = Vector3D.Distance(cam.GetPosition(), hitPos)
             };
         }
-        private void SendFleetDestinationOrder(IMyCubeGrid commandGrid, DroneOrderType order, Vector3D targetCoords)
+        private void SendFleetDestinationOrder(IMyCubeGrid commandGrid, DroneOrderType order, Vector3D targetCoords, long targetEntityId = 0)
         {
             if (GridCommsSession.Instance == null) return;
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(commandGrid);
@@ -495,7 +541,8 @@ namespace MadMod
                 Order = order,
                 TargetDroneGridId = 0, // Broadcast to all subordinate drones under commandGrid
                 LeaderGridId = commandGrid.EntityId,
-                HomePosition = targetCoords
+                HomePosition = targetCoords,
+                TargetEntityId = targetEntityId
             };
             var netWrapper = new CommsNetPacket
             {
@@ -505,7 +552,45 @@ namespace MadMod
             };
             GridCommsSession.Instance.TrySendMessage(antennas[0], DroneFleetController.DroneCommandChannel, netWrapper);
         }
+        private Vector3D ResolveLiveDestination(GridNavState state, out Vector3D targetVelocity)
+        {
+            targetVelocity = Vector3D.Zero;
+            if (state.TrackedEntityId != 0)
+            {
+                IMyEntity ent;
+                if (MyAPIGateway.Entities.TryGetEntityById(state.TrackedEntityId, out ent) && !ent.MarkedForClose)
+                {
+                    IMyEntity rootEnt = ent.GetTopMostParent() ?? ent;
+                    state.MyDestination = rootEnt.WorldVolume.Center;
+                    if (rootEnt.Physics != null)
+                    {
+                        targetVelocity = (Vector3D)rootEnt.Physics.LinearVelocity;
+                        state.LastKnownTargetVelocity = targetVelocity;
+                    }
+                    return state.MyDestination;
+                }
+                else if (state.LastKnownTargetVelocity.LengthSquared() > 0.01)
+                {
+                    // Dead-reckoning fallback if entity leaves sync range
+                    targetVelocity = state.LastKnownTargetVelocity;
+                    state.MyDestination += targetVelocity * (1.0 / 60.0);
+                    return state.MyDestination;
+                }
+            }
+            return state.MyDestination;
+        }
 
+        private double GetTrackedEntityRadius(GridNavState state)
+        {
+            if (state.TrackedEntityId == 0) return 0.0;
+            IMyEntity ent;
+            if (MyAPIGateway.Entities.TryGetEntityById(state.TrackedEntityId, out ent) && !ent.MarkedForClose)
+            {
+                IMyEntity rootEnt = ent.GetTopMostParent() ?? ent;
+                return Math.Max(5.0, rootEnt.WorldVolume.Radius);
+            }
+            return 0.0;
+        }
         private void UpdateSelfShipAlignTo(IMyCubeGrid grid, GridNavState state)
         {
             if (!state.HasMyDestination)
@@ -515,71 +600,59 @@ namespace MadMod
                 BroadcastNavSync();
                 return;
             }
-
-            Vector3D toTarget = state.MyDestination - grid.GetPosition();
+            Vector3D targetVel;
+            Vector3D liveDest = ResolveLiveDestination(state, out targetVel);
+            Vector3D toTarget = liveDest - grid.GetPosition();
             if (toTarget.LengthSquared() < 1.0)
             {
-                state.IsAligningToTarget = false;
-                ReleaseSelfShipOverrides(grid);
-                BroadcastNavSync();
+                if (state.TrackedEntityId == 0)
+                {
+                    state.IsAligningToTarget = false;
+                    ReleaseSelfShipOverrides(grid);
+                    BroadcastNavSync();
+                }
                 return;
             }
-
             MatrixD shipMatrix = GetSelfReferenceMatrix(grid);
             Vector3D localFwd = Vector3D.TransformNormal(Vector3D.Normalize(toTarget), MatrixD.Transpose(shipMatrix.GetOrientation()));
             double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z);
             double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
-
             double angVelSq = grid.Physics != null ? grid.Physics.AngularVelocity.LengthSquared() : 0f;
-
-            // Within ~1.0 degree AND angular rotation settled (< 0.03 rad/s): zero all gyros and finish
-            if ((pitchErr * pitchErr + yawErr * yawErr) < 0.0003 && angVelSq < 0.0009)
+            // For static targets, finish once aligned; for moving targets, keep tracking nose continuously
+            if (state.TrackedEntityId == 0 && (pitchErr * pitchErr + yawErr * yawErr) < 0.0003 && angVelSq < 0.0009)
             {
                 state.IsAligningToTarget = false;
                 ReleaseSelfShipOverrides(grid);
                 BroadcastNavSync();
                 return;
             }
-
             AlignSelfNoseToDirection(grid, toTarget);
         }
-
         private void AlignSelfNoseToDirection(IMyCubeGrid grid, Vector3D worldDir)
         {
             if (worldDir.LengthSquared() < 1.0) return;
-
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
             if (gts == null) return;
-
             var gyros = new List<IMyGyro>();
             gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid && g.IsFunctional);
             if (gyros.Count == 0) return;
-
             MatrixD shipMatrix = GetSelfReferenceMatrix(grid);
             MatrixD invShipRot = MatrixD.Transpose(shipMatrix.GetOrientation());
-
             Vector3D localFwd = Vector3D.TransformNormal(Vector3D.Normalize(worldDir), invShipRot);
             double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z);
             double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
-
-            // Current angular velocity in ship-local space so we actively brake rotation as error -> 0
             Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
             Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invShipRot);
-
-            // PD controller: proportional pull toward target minus derivative angular velocity braking
             double kp = 0.65;
             double kd = 0.85;
             double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
             double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
             double cmdRoll = -localAngVel.Z * kd;
-
             Vector3D worldCmd = Vector3D.TransformNormal(new Vector3D(cmdPitch, cmdYaw, cmdRoll), shipMatrix.GetOrientation());
-
             for (int i = 0; i < gyros.Count; i++)
             {
                 var g = gyros[i];
                 if (!g.Enabled) continue;
-
                 Vector3D gl = Vector3D.TransformNormal(worldCmd, MatrixD.Transpose(g.WorldMatrix.GetOrientation()));
                 g.GyroOverride = true;
                 g.Pitch = MathHelper.Clamp((float)(-gl.X), -1.0f, 1.0f);
@@ -587,7 +660,6 @@ namespace MadMod
                 g.Roll = MathHelper.Clamp((float)(-gl.Z), -1.0f, 1.0f);
             }
         }
-
         private MatrixD GetSelfReferenceMatrix(IMyCubeGrid grid)
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
@@ -607,7 +679,6 @@ namespace MadMod
             }
             return grid.WorldMatrix;
         }
-
         private void ReleaseSelfShipOverrides(IMyCubeGrid grid)
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
@@ -619,7 +690,6 @@ namespace MadMod
                 {
                     thrusters[i].ThrustOverridePercentage = 0f;
                 }
-
                 var gyros = new List<IMyGyro>();
                 gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid);
                 for (int i = 0; i < gyros.Count; i++)
@@ -631,19 +701,36 @@ namespace MadMod
                 }
             }
         }
-
         // --- 60 Hz Self-Ship Autopilot Loop & Periodic Camera Charge Sync ---
         public override void UpdateAfterSimulation()
         {
             if (!MyAPIGateway.Session.IsServer || _navStates.Count == 0)
                 return;
             _tickCounter++;
+
+            // On local client/host: continuously cache panned camera pitch/yaw while looking through a camera
+            var camCtrl = MyAPIGateway.Session?.CameraController as IMyCameraBlock;
+            if (camCtrl != null && MyAPIGateway.Session?.Camera != null)
+            {
+                Vector3D viewForward = MyAPIGateway.Session.Camera.WorldMatrix.Forward;
+                MatrixD invCamRot = MatrixD.Transpose(camCtrl.WorldMatrix.GetOrientation());
+                Vector3D localLook = Vector3D.TransformNormal(viewForward, invCamRot);
+
+                double coneLimit = camCtrl.RaycastConeLimit > 0 ? camCtrl.RaycastConeLimit : 45.0;
+                _lastPannedCameraId = camCtrl.EntityId;
+                _lastPannedPitchDeg = MathHelper.Clamp((float)MathHelper.ToDegrees(Math.Atan2(localLook.Y, -localLook.Z)), (float)-coneLimit, (float)coneLimit);
+                _lastPannedYawDeg = MathHelper.Clamp((float)MathHelper.ToDegrees(Math.Atan2(-localLook.X, -localLook.Z)), (float)-coneLimit, (float)coneLimit);
+                _lastPannedTick = _tickCounter;
+            }
+
+            if (!MyAPIGateway.Session.IsServer || _navStates.Count == 0)
+                return;
+
             bool syncTick = (_tickCounter % 120 == 0);
             foreach (var kvp in _navStates)
             {
                 var state = kvp.Value;
                 if (!state.IsSelfMoving && !state.IsAligningToTarget) continue;
-
                 var grid = MyAPIGateway.Entities.GetEntityById(state.GridEntityId) as IMyCubeGrid;
                 if (grid == null || grid.MarkedForClose || grid.Physics == null || grid.IsStatic)
                 {
@@ -651,7 +738,6 @@ namespace MadMod
                     state.IsAligningToTarget = false;
                     continue;
                 }
-
                 if (state.IsSelfMoving)
                     UpdateSelfShipAutopilot(grid, state);
                 else if (state.IsAligningToTarget)
@@ -662,8 +748,6 @@ namespace MadMod
                 BroadcastNavSync();
             }
         }
-
-
 
         private void UpdateSelfShipAutopilot(IMyCubeGrid grid, GridNavState state)
         {
@@ -682,16 +766,31 @@ namespace MadMod
                 return;
             }
 
-            Vector3D target = state.MyDestination;
+            Vector3D targetVel;
+            Vector3D targetCenter = ResolveLiveDestination(state, out targetVel);
+
             bool isOverridden;
             double standoff = GetEffectiveStandoffForGrid(grid.EntityId, out isOverridden);
-            double arrivalRadius = Math.Max(25.0, standoff);
+            double myRadius = Math.Max(5.0, grid.WorldVolume.Radius);
+            double targetRadius = GetTrackedEntityRadius(state);
+            double safeStandoffDist = myRadius + targetRadius + Math.Max(25.0, standoff);
 
-            double distSq = Vector3D.DistanceSquared(grid.GetPosition(), target);
-            float speedSq = grid.Physics.LinearVelocity.LengthSquared();
+            Vector3D myPos = grid.GetPosition();
+            Vector3D fromTarget = myPos - targetCenter;
+            double centerDist = fromTarget.Length();
+            Vector3D dirFromTarget = centerDist > 0.1
+                ? (fromTarget / centerDist)
+                : -Vector3D.Normalize(grid.WorldMatrix.Forward);
 
-            // Arrived within standoff radius of target and slowed below 1.5 m/s -> stop cleanly
-            if (distSq <= (arrivalRadius * arrivalRadius) && speedSq <= 2.25f)
+            // Standoff anchor point outside both ships' bounding spheres
+            Vector3D standoffAnchor = targetCenter + (dirFromTarget * safeStandoffDist);
+
+            Vector3D currentVel = (Vector3D)grid.Physics.LinearVelocity;
+            double relSpeedSq = (currentVel - targetVel).LengthSquared();
+            double anchorDistSq = Vector3D.DistanceSquared(myPos, standoffAnchor);
+
+            // Static target: stop and disengage once settled at standoffAnchor
+            if (state.TrackedEntityId == 0 && anchorDistSq <= 36.0 && relSpeedSq <= 2.25)
             {
                 state.IsSelfMoving = false;
                 state.CachedAvoidanceDir = Vector3D.Zero;
@@ -710,31 +809,36 @@ namespace MadMod
                     maxSpeed = remotes[0].SpeedLimit;
             }
 
-            if (distSq <= (arrivalRadius + 60.0) * (arrivalRadius + 60.0))
-                maxSpeed = Math.Min(maxSpeed, 8.0);
-            else if (distSq <= 90000.0)
-                maxSpeed = Math.Min(maxSpeed, 25.0);
+            // Compute obstacle-free navigation waypoint toward standoffAnchor
+            Vector3D navTarget = GetSelfNavigationTarget(grid, state, standoffAnchor);
 
-            // Compute obstacle-free navigation waypoint (wide-arc staggered raycast)
-            Vector3D navTarget = GetSelfNavigationTarget(grid, state, target);
-
-            // Kinematic braking curve + directional thrust toward navTarget
-            Vector3D posError = navTarget - grid.GetPosition();
+            Vector3D posError = navTarget - myPos;
             double distance = posError.Length();
 
-            // Only brake to zero when approaching the final destination (not an intermediate evasion arc point)
-            double effectiveStopOffset = (navTarget == target) ? arrivalRadius : 1.0;
-            double brakingSpeed = Math.Sqrt(2.0 * 5.0 * Math.Max(0.0, distance - effectiveStopOffset));
-            double desiredSpeed = Math.Min(maxSpeed, brakingSpeed);
-            Vector3D desiredVel = distance > 0.25 ? (posError / distance) * desiredSpeed : Vector3D.Zero;
+            Vector3D desiredRelVel = Vector3D.Zero;
+            if (distance > 1.5)
+            {
+                double brakingSpeed = Math.Sqrt(2.0 * 4.5 * Math.Max(0.0, distance - 1.5));
+                double desiredRelSpeed = Math.Min(maxSpeed, brakingSpeed);
+                desiredRelVel = (posError / distance) * desiredRelSpeed;
+            }
 
-            Vector3D velError = desiredVel - (Vector3D)grid.Physics.LinearVelocity;
+            Vector3D desiredVel = targetVel + desiredRelVel;
+            if (desiredVel.LengthSquared() > maxSpeed * maxSpeed)
+            {
+                desiredVel = Vector3D.Normalize(desiredVel) * maxSpeed;
+            }
+
+            Vector3D velError = desiredVel - currentVel;
             Vector3D desiredAccel = (velError * 2.5) - (Vector3D)grid.Physics.Gravity;
             Vector3D localForce = Vector3D.TransformNormal(desiredAccel * grid.Physics.Mass, MatrixD.Transpose(grid.WorldMatrix.GetOrientation()));
 
             ApplySelfLocalThrust(grid, localForce);
-            if (distSq > (arrivalRadius * arrivalRadius))
-                AlignSelfNoseToDirection(grid, posError);
+
+            // Always keep nose pointed at the tracked target center while pacing it
+            Vector3D lookDir = (navTarget == standoffAnchor) ? (targetCenter - myPos) : posError;
+            if (lookDir.LengthSquared() > 1.0)
+                AlignSelfNoseToDirection(grid, lookDir);
         }
 
         private void UpdateSelfShipSingleAxisAutopilot(IMyCubeGrid grid, GridNavState state)
@@ -749,16 +853,32 @@ namespace MadMod
                 return;
             }
 
-            Vector3D target = state.MyDestination;
+            Vector3D targetVel;
+            Vector3D targetCenter = ResolveLiveDestination(state, out targetVel);
+
             bool isOverridden;
             double standoff = GetEffectiveStandoffForGrid(grid.EntityId, out isOverridden);
-            double arrivalRadius = Math.Max(25.0, standoff);
+            double myRadius = Math.Max(5.0, grid.WorldVolume.Radius);
+            double targetRadius = GetTrackedEntityRadius(state);
+            double safeStandoffDist = myRadius + targetRadius + Math.Max(25.0, standoff);
 
-            double distSq = Vector3D.DistanceSquared(grid.GetPosition(), target);
-            float speedSq = grid.Physics.LinearVelocity.LengthSquared();
+            Vector3D pos = grid.GetPosition();
+            Vector3D fromTarget = pos - targetCenter;
+            double centerDist = fromTarget.Length();
+            Vector3D dirFromTarget = centerDist > 0.1
+                ? (fromTarget / centerDist)
+                : -Vector3D.Normalize(grid.WorldMatrix.Forward);
 
-            // Arrived within standoff radius and slowed below 1.5 m/s -> stop cleanly and re-enable dampeners
-            if (distSq <= (arrivalRadius * arrivalRadius) && speedSq <= 2.25f)
+            // Standoff anchor point outside both ships' bounding spheres
+            Vector3D standoffAnchor = targetCenter + (dirFromTarget * safeStandoffDist);
+
+            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
+            Vector3D relVel = vel - targetVel;
+            double relSpeedSq = relVel.LengthSquared();
+            double anchorDistSq = Vector3D.DistanceSquared(pos, standoffAnchor);
+
+            // Static target: stop cleanly and re-enable dampeners once at standoffAnchor
+            if (state.TrackedEntityId == 0 && anchorDistSq <= 36.0 && relSpeedSq <= 2.25)
             {
                 state.IsSelfMoving = false;
                 state.CachedAvoidanceDir = Vector3D.Zero;
@@ -768,10 +888,8 @@ namespace MadMod
                 return;
             }
 
-            // Disable vanilla dampeners so opposing thrusters don't fight single-axis flight
             SetSelfDampeners(grid, false);
 
-            // Detect dominant thrust axis & max thrust
             Vector3D localThrustDir;
             float maxAxisThrustNewtons;
             List<IMyThrust> primaryThrusters = GetSelfDominantAxisThrusters(grid, out localThrustDir, out maxAxisThrustNewtons);
@@ -792,51 +910,49 @@ namespace MadMod
                     maxSpeed = remotes[0].SpeedLimit;
             }
 
-            // Obstacle-aware target (reuses your wide-arc asteroid avoidance)
-            Vector3D navTarget = GetSelfNavigationTarget(grid, state, target);
-            Vector3D pos = grid.GetPosition();
-            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
-            double speed = vel.Length();
+            Vector3D navTarget = GetSelfNavigationTarget(grid, state, standoffAnchor);
 
             Vector3D toNav = navTarget - pos;
             double distToNav = toNav.Length();
             Vector3D dirToNav = distToNav > 0.01 ? (toNav / distToNav) : worldThrustAccelDir;
 
-            double remainingDist = (navTarget == target) ? (distToNav - arrivalRadius) : distToNav;
+            double remainingDist = distToNav;
 
             Vector3D gravity = (Vector3D)grid.Physics.Gravity;
             double maxAccel = Math.Max(0.5, (maxAxisThrustNewtons / grid.Physics.Mass) - gravity.Length());
 
-            // Kinematic stopping distance with 1.35x safety margin for large-ship flip time
-            double closingSpeed = Math.Max(0.0, Vector3D.Dot(vel, dirToNav));
+            double closingSpeed = Math.Max(0.0, Vector3D.Dot(relVel, dirToNav));
             double stoppingDist = ((closingSpeed * closingSpeed) / (2.0 * maxAccel)) * 1.35;
 
             Vector3D desiredThrustDir;
             float throttle = 0f;
 
-            if (navTarget == target && (remainingDist <= stoppingDist || remainingDist <= 0.0))
+            if (navTarget == standoffAnchor && (remainingDist <= stoppingDist || remainingDist <= 4.0))
             {
-                // FLIP-AND-BURN BRAKING PHASE: point main thrust opposite current velocity
-                if (speed > 0.25)
+                // FLIP-AND-BURN BRAKING / VELOCITY MATCHING PHASE
+                if (relVel.LengthSquared() > 0.16)
                 {
-                    Vector3D brakeAccel = (-vel * 1.5) - gravity;
+                    Vector3D brakeAccel = (-relVel * 1.5) - gravity;
                     desiredThrustDir = Vector3D.Normalize(brakeAccel);
                     throttle = MathHelper.Clamp((float)(brakeAccel.Length() / maxAccel), 0.05f, 1.0f);
                 }
                 else
                 {
-                    desiredThrustDir = dirToNav;
+                    desiredThrustDir = Vector3D.Normalize(targetCenter - pos);
                     throttle = 0f;
                 }
             }
             else
             {
-                // ACCELERATION / CRUISE PHASE: cancel lateral drift + accelerate toward navTarget
-                double approachSpeed = (navTarget == target)
+                // ACCELERATION / INTERCEPT PHASE
+                double approachRelSpeed = (navTarget == standoffAnchor)
                     ? Math.Min(maxSpeed, Math.Sqrt(2.0 * (maxAccel / 1.35) * Math.Max(1.0, remainingDist)))
                     : maxSpeed;
 
-                Vector3D desiredVel = dirToNav * approachSpeed;
+                Vector3D desiredVel = targetVel + (dirToNav * approachRelSpeed);
+                if (desiredVel.LengthSquared() > maxSpeed * maxSpeed)
+                    desiredVel = Vector3D.Normalize(desiredVel) * maxSpeed;
+
                 Vector3D velError = desiredVel - vel;
 
                 if (velError.LengthSquared() > 0.25)
@@ -851,29 +967,24 @@ namespace MadMod
                 }
             }
 
-            // PD-damped rotation so the dominant thrust vector aligns with desiredThrustDir without overshoot
             double alignDot = Vector3D.Dot(worldThrustAccelDir, desiredThrustDir);
             AlignSelfThrustAxisToDirection(grid, worldThrustAccelDir, desiredThrustDir);
 
-            // Only fire primary thrusters once pointed within ~16 degrees (dot > 0.96)
-            float appliedOverride = (alignDot > 0.96 && throttle > 0.01f) ? throttle : 0f;
+            float appliedOverride = (alignDot > 0.96 && throttle > 0.01f) ? throttle : 0f; 
             SetSelfPrimaryThrustOverride(grid, primaryThrusters, appliedOverride);
         }
-
         private List<IMyThrust> GetSelfDominantAxisThrusters(IMyCubeGrid grid, out Vector3D bestLocalAccelDir, out float bestAxisThrust)
         {
             var allThrusters = new List<IMyThrust>();
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
             if (gts != null)
                 gts.GetBlocksOfType(allThrusters, t => t.CubeGrid == grid && t.IsFunctional && t.Enabled);
-
             Vector3I[] cardinalDirs = new[]
             {
-                Vector3I.Forward, Vector3I.Backward,
-                Vector3I.Up, Vector3I.Down,
-                Vector3I.Left, Vector3I.Right
-            };
-
+Vector3I.Forward, Vector3I.Backward,
+Vector3I.Up, Vector3I.Down,
+Vector3I.Left, Vector3I.Right
+};
             float[] dirThrust = new float[6];
             for (int i = 0; i < allThrusters.Count; i++)
             {
@@ -887,7 +998,6 @@ namespace MadMod
                     }
                 }
             }
-
             int bestIdx = 0;
             bestAxisThrust = 0f;
             for (int d = 0; d < 6; d++)
@@ -898,10 +1008,8 @@ namespace MadMod
                     bestIdx = d;
                 }
             }
-
             Vector3I winningDir = cardinalDirs[bestIdx];
             bestLocalAccelDir = new Vector3D(winningDir.X, winningDir.Y, winningDir.Z);
-
             var result = new List<IMyThrust>();
             for (int i = 0; i < allThrusters.Count; i++)
             {
@@ -911,52 +1019,40 @@ namespace MadMod
             }
             return result;
         }
-
         private void SetSelfPrimaryThrustOverride(IMyCubeGrid grid, List<IMyThrust> primaryThrusters, float overridePercent)
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
             if (gts == null) return;
-
             var allThrusters = new List<IMyThrust>();
             gts.GetBlocksOfType(allThrusters, t => t.CubeGrid == grid);
             for (int i = 0; i < allThrusters.Count; i++)
                 allThrusters[i].ThrustOverridePercentage = 0f;
-
             for (int i = 0; i < primaryThrusters.Count; i++)
                 primaryThrusters[i].ThrustOverridePercentage = overridePercent;
         }
-
         private void AlignSelfThrustAxisToDirection(IMyCubeGrid grid, Vector3D currentWorldThrustDir, Vector3D desiredWorldThrustDir)
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
             if (gts == null) return;
-
             var gyros = new List<IMyGyro>();
             gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid && g.IsFunctional);
             if (gyros.Count == 0) return;
-
             Vector3D refUp = grid.WorldMatrix.Up;
             if (Math.Abs(Vector3D.Dot(currentWorldThrustDir, refUp)) > 0.95)
                 refUp = grid.WorldMatrix.Right;
-
             MatrixD refMatrix = MatrixD.CreateWorld(grid.GetPosition(), currentWorldThrustDir, refUp);
             MatrixD invRefRot = MatrixD.Transpose(refMatrix.GetOrientation());
-
             Vector3D localTarget = Vector3D.TransformNormal(desiredWorldThrustDir, invRefRot);
             double pitchErr = Math.Atan2(localTarget.Y, -localTarget.Z);
             double yawErr = Math.Atan2(-localTarget.X, -localTarget.Z);
-
             Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
             Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invRefRot);
-
             double kp = 0.65;
             double kd = 0.85;
             double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
             double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
             double cmdRoll = -localAngVel.Z * kd;
-
             Vector3D worldCmd = Vector3D.TransformNormal(new Vector3D(cmdPitch, cmdYaw, cmdRoll), refMatrix.GetOrientation());
-
             for (int i = 0; i < gyros.Count; i++)
             {
                 var g = gyros[i];
@@ -980,63 +1076,51 @@ namespace MadMod
                     ctrls[i].DampenersOverride = enabled;
             }
         }
-
         private Vector3D GetSelfNavigationTarget(IMyCubeGrid grid, GridNavState state, Vector3D originalTargetPos)
         {
             if (grid?.Physics == null)
                 return originalTargetPos;
-
             Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
             double speed = vel.Length();
-
             if (speed < 2.5)
             {
                 state.CachedAvoidanceDir = Vector3D.Zero;
                 return originalTargetPos;
             }
-
             var settings = GridCommsNetworkManager.Settings;
             double clearance = (settings != null && settings.ObstacleClearanceMeters >= 10.0)
-                ? settings.ObstacleClearanceMeters
-                : 160.0;
-
-            // Stagger scans across 10 ticks (~6x/sec)
+            ? settings.ObstacleClearanceMeters
+            : 160.0;
             bool isScanTick = ((_tickCounter + (int)(Math.Abs(grid.EntityId) % 10)) % 10) == 0;
-
             if (isScanTick)
             {
                 Vector3D avoidDir = ComputeSelfObstacleAvoidanceDirection(grid, vel, speed, clearance);
                 if (avoidDir != Vector3D.Zero)
                 {
                     state.CachedAvoidanceDir = avoidDir;
-                    state.AvoidanceExpireTick = _tickCounter + 90; // Hold evasion arc ~1.5s
+                    state.AvoidanceExpireTick = _tickCounter + 90;
                 }
                 else if (_tickCounter >= state.AvoidanceExpireTick)
                 {
                     state.CachedAvoidanceDir = Vector3D.Zero;
                 }
             }
-
             if (state.CachedAvoidanceDir != Vector3D.Zero)
             {
                 double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
                 return grid.GetPosition() + (state.CachedAvoidanceDir * (shipRadius + clearance));
             }
-
             return originalTargetPos;
         }
-
         private Vector3D ComputeSelfObstacleAvoidanceDirection(IMyCubeGrid grid, Vector3D vel, double speed, double clearance)
         {
             var settings = GridCommsNetworkManager.Settings;
             double lookAheadSec = (settings != null && settings.ObstacleLookAheadSeconds >= 1.0)
-                ? settings.ObstacleLookAheadSeconds
-                : 8.0;
+            ? settings.ObstacleLookAheadSeconds
+            : 8.0;
             bool avoidGrids = settings != null && settings.AvoidFriendlyGrids;
-
             double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
             double lookAhead = MathHelper.Clamp(speed * lookAheadSec, shipRadius + clearance + 120.0, 900.0);
-
             Vector3D fwdDir = vel / speed;
             Vector3D upDir = grid.WorldMatrix.Up;
             Vector3D rightDir = Vector3D.Cross(fwdDir, upDir);
@@ -1044,37 +1128,30 @@ namespace MadMod
                 rightDir = grid.WorldMatrix.Right;
             else
                 rightDir = Vector3D.Normalize(rightDir);
-
             Vector3D[] rayDirs = new Vector3D[]
             {
-                fwdDir,
-                Vector3D.Normalize(fwdDir + rightDir * 0.35),
-                Vector3D.Normalize(fwdDir - rightDir * 0.35),
-                Vector3D.Normalize(fwdDir + upDir * 0.35),
-                Vector3D.Normalize(fwdDir - upDir * 0.35)
+fwdDir,
+Vector3D.Normalize(fwdDir + rightDir * 0.35),
+Vector3D.Normalize(fwdDir - rightDir * 0.35),
+Vector3D.Normalize(fwdDir + upDir * 0.35),
+Vector3D.Normalize(fwdDir - upDir * 0.35)
             };
-
             double closestDistSq = double.MaxValue;
             IHitInfo closestHit = null;
-
             foreach (var dir in rayDirs)
             {
                 Vector3D start = grid.GetPosition() + (dir * (shipRadius + 3.0));
                 Vector3D end = start + (dir * lookAhead);
-
                 IHitInfo hit;
                 if (!MyAPIGateway.Physics.CastRay(start, end, out hit) || hit.HitEntity == null)
                     continue;
-
                 bool isAsteroid = hit.HitEntity is IMyVoxelBase;
                 bool isGridObstacle = false;
-
                 if (!isAsteroid && avoidGrids)
                 {
                     var hitGrid = hit.HitEntity.GetTopMostParent() as IMyCubeGrid;
                     if (hitGrid != null && !hitGrid.MarkedForClose && !hitGrid.IsSameConstructAs(grid))
                     {
-                        // Ignore our own subordinate drones so escort ships don't trigger collision evasion
                         var hitDroneState = DroneFleetController.Instance?.GetDroneState(hitGrid.EntityId);
                         if (hitDroneState == null || hitDroneState.LeaderGridId != grid.EntityId)
                         {
@@ -1082,7 +1159,6 @@ namespace MadMod
                         }
                     }
                 }
-
                 if (isAsteroid || isGridObstacle)
                 {
                     double dSq = Vector3D.DistanceSquared(start, hit.Position);
@@ -1093,23 +1169,18 @@ namespace MadMod
                     }
                 }
             }
-
             if (closestHit == null)
                 return Vector3D.Zero;
-
             Vector3D normal = closestHit.Normal;
             if (normal.LengthSquared() < 0.01)
                 normal = upDir;
-
             Vector3D lateralNormal = normal - (fwdDir * Vector3D.Dot(normal, fwdDir));
             if (lateralNormal.LengthSquared() < 0.04)
                 lateralNormal = Vector3D.Normalize(upDir * 0.8 + rightDir * 0.6);
             else
                 lateralNormal = Vector3D.Normalize(lateralNormal);
-
             return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
         }
-
         private void ApplySelfLocalThrust(IMyCubeGrid grid, Vector3D localForce)
         {
             var thrusters = new List<IMyThrust>();
@@ -1127,7 +1198,8 @@ namespace MadMod
                 else if (push.X < -0.5) maxL += eff;
                 else if (push.Y > 0.5) maxU += eff;
                 else if (push.Y < -0.5) maxD += eff;
-                else if (push.Z > 0.5) maxB += eff; else if (push.Z < -0.5) maxF += eff;
+                else if (push.Z > 0.5) maxB += eff;
+                else if (push.Z < -0.5) maxF += eff;
             }
             foreach (var t in thrusters)
             {
@@ -1155,13 +1227,11 @@ namespace MadMod
                 isOverridden = true;
                 return state.StandoffOverrideMeters;
             }
-
             isOverridden = false;
             return (GridCommsNetworkManager.Settings != null && GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters >= 10.0)
-                ? GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters
-                : 80.0;
+            ? GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters
+            : 80.0;
         }
-
         public void SetPlayerShipStandoffOverride(long gridId, double meters)
         {
             if (meters <= 0.0)
@@ -1172,12 +1242,9 @@ namespace MadMod
             {
                 _playerShipStandoffs[gridId] = meters;
             }
-
             var state = GetOrCreateNavState(gridId);
             state.StandoffOverrideMeters = meters > 0.0 ? meters : 0.0;
-
             SavePlayerShipSettingsToLocalStorage();
-
             SendNavCommand(new NavCommandPacket
             {
                 Command = NavCommandType.SetGridStandoffOverride,
@@ -1185,14 +1252,12 @@ namespace MadMod
                 StandoffOverrideMeters = state.StandoffOverrideMeters
             });
         }
-
         private void LoadPlayerShipSettingsFromLocalStorage()
         {
             try
             {
                 if (!MyAPIGateway.Utilities.FileExistsInLocalStorage(PlayerShipSaveFileName, typeof(LidarNavSession)))
                     return;
-
                 using (var reader = MyAPIGateway.Utilities.ReadFileInLocalStorage(PlayerShipSaveFileName, typeof(LidarNavSession)))
                 {
                     var data = MyAPIGateway.Utilities.SerializeFromXML<PlayerShipSettingsSaveData>(reader.ReadToEnd());
@@ -1214,7 +1279,6 @@ namespace MadMod
                 MyLog.Default.WriteLine($"[MadMod] Failed to load {PlayerShipSaveFileName}: {ex}");
             }
         }
-
         private void SavePlayerShipSettingsToLocalStorage()
         {
             try
@@ -1228,7 +1292,6 @@ namespace MadMod
                         StandoffMeters = kvp.Value
                     });
                 }
-
                 string xml = MyAPIGateway.Utilities.SerializeToXML(data);
                 using (var writer = MyAPIGateway.Utilities.WriteFileInLocalStorage(PlayerShipSaveFileName, typeof(LidarNavSession)))
                 {

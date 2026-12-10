@@ -5,6 +5,25 @@ using VRageMath;
 
 namespace MadMod
 {
+    public enum DroneRemoteActionType : byte
+    {
+        AddPatrolWaypoint = 1,
+        ClearPatrolWaypoints = 2,
+        TogglePatrol = 3,
+        FollowLeader = 4,
+        ReturnHome = 5,
+        StopHold = 6
+    }
+
+    [ProtoContract]
+    public class DroneRemoteActionPacket
+    {
+        [ProtoMember(1)]
+        public long DroneGridId;
+
+        [ProtoMember(2)]
+        public DroneRemoteActionType Action;
+    }
     public enum DroneOrderType : byte
     {
         None = 0,
@@ -52,6 +71,9 @@ namespace MadMod
 
         [ProtoMember(5)]
         public FormationPresetType Preset;
+
+        [ProtoMember(6)]
+        public long TargetEntityId;
     }
 
     [ProtoContract]
@@ -117,6 +139,7 @@ namespace MadMod
         public bool HasTargetDestination;
         public bool IsAntennaOffline;
         public bool IsCoasting;
+        public long TargetEntityId;
 
         [XmlIgnore]
         public Vector3D CachedAvoidanceOffset;
