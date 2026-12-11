@@ -201,6 +201,7 @@ namespace MadMod
 
             var s = Settings;
             string body =
+                $"MADMOD Version: {s.ModVersion}\n" +
                 $"Min Ticks Between Sends: {s.MinTicksBetweenSends}\n" +
                 $"Max Queue Size: {s.MaxQueueSize}\n" +
                 $"Speed of Light (m/tick): {s.SpeedOfLightMetersPerTick:N1}\n" +
@@ -423,9 +424,14 @@ namespace MadMod
             string prop = parts[0].ToLowerInvariant();
             string rawVal = parts[1].Trim();
             bool updated = false;
+            bool constProperty = false;
 
             switch (prop)
             {
+                case "modversion":
+                    updated = false;
+                    constProperty = true;
+                    break;
                 case "minticksbetweensends":
                     int minTicks;
                     if (int.TryParse(rawVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out minTicks) && minTicks >= 0)
@@ -520,7 +526,13 @@ namespace MadMod
 
             if (!updated)
             {
-                SendChatToPlayer(requesterSteamId, $"Invalid value '{rawVal}' for {parts[0]}.");
+                if (constProperty)
+                {
+                    SendChatToPlayer(requesterSteamId, $"Not allowed to change.");
+                } else
+                {
+                    SendChatToPlayer(requesterSteamId, $"Invalid value '{rawVal}' for {parts[0]}.");
+                }
                 return;
             }
 

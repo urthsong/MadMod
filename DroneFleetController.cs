@@ -90,6 +90,7 @@ namespace MadMod
             }
             finally
             {
+                OnFleetStateUpdated = null;
                 Instance = null;
             }
         }
