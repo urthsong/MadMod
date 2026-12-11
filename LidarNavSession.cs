@@ -28,10 +28,17 @@ namespace MadMod
 
         public override void LoadData()
         {
-            Instance = this;
-            MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(NavChannelId, OnNavMessageReceived);
-            MyAPIGateway.Utilities.MessageEntered += OnChatMessageEntered;
-            LoadPlayerShipSettingsFromLocalStorage();
+            try {
+                Instance = this;
+                MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(NavChannelId, OnNavMessageReceived);
+                MyAPIGateway.Utilities.MessageEntered += OnChatMessageEntered;
+                LoadPlayerShipSettingsFromLocalStorage();
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Error loading LidarNavSession: {ex.Message}");
+                MyAPIGateway.Utilities.ShowMessage("MadMod", $"Error loading LidarNavSession: {ex.Message}");
+            }
         }
 
         public override void BeforeStart()
@@ -56,11 +63,23 @@ namespace MadMod
 
         protected override void UnloadData()
         {
-            MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(NavChannelId, OnNavMessageReceived);
-            MyAPIGateway.Utilities.MessageEntered -= OnChatMessageEntered;
-            _navStates.Clear();
-            OnNavStateUpdated = null;
-            Instance = null;
+            try
+            {
+                MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(NavChannelId, OnNavMessageReceived);
+                MyAPIGateway.Utilities.MessageEntered -= OnChatMessageEntered;
+                _navStates.Clear();
+                OnNavStateUpdated = null;
+                Instance = null;
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLine($"[MadMod] Error unloading LidarNavSession: {ex.Message}");
+                MyAPIGateway.Utilities.ShowMessage("MadMod", $"Error unloading LidarNavSession: {ex.Message}");
+            } finally
+            {
+                OnNavStateUpdated = null;
+                Instance = null;
+            }
         }
 
         public GridNavState GetOrCreateNavState(long gridId)

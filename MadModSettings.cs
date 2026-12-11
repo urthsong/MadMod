@@ -31,5 +31,8 @@ namespace MadMod
 
         [ProtoMember(9)]
         public double ObstacleClearanceMeters = 180.0;
+
+        [ProtoMember(10)]
+        public string ModVersion = "1.0.0";
     }
 }
