@@ -1092,37 +1092,30 @@ namespace MadMod
 
         private bool IsRootLeaderCoasting(IMyCubeGrid droneGrid)
         {
-            if (droneGrid?.Physics == null || droneGrid.Physics.Gravity.LengthSquared() > 0.01f)
+            if (droneGrid == null || droneGrid.Physics == null)
+                return false;
+
+            // Never coast inside planetary gravity
+            if (droneGrid.Physics.Gravity.LengthSquared() > 0.01f)
                 return false;
 
             long rootLeaderId = GetRootLeaderId(droneGrid.EntityId);
-            if (rootLeaderId == 0 || rootLeaderId == droneGrid.EntityId)
+            if (rootLeaderId == 0)
                 return false;
 
-            IMyEntity rootEnt;
-            if (!MyAPIGateway.Entities.TryGetEntityById(rootLeaderId, out rootEnt) || rootEnt.MarkedForClose)
+            var rootGrid = MyAPIGateway.Entities.GetEntityById(rootLeaderId) as IMyCubeGrid;
+            if (rootGrid == null || rootGrid.MarkedForClose || rootGrid.Physics == null)
                 return false;
 
-            var rootGrid = rootEnt as IMyCubeGrid;
-            if (rootGrid == null)
+            // Static stations or stopped leaders are parked—never coast, keep dampeners enabled
+            if (rootGrid.IsStatic || rootGrid.Physics.LinearVelocity.LengthSquared() <= 0.01f)
                 return false;
 
-            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(rootGrid);
-            if (gts == null)
+            // Static stations or stopped leaders are parked—never coast, keep dampeners enabled
+            if (rootGrid.IsStatic || rootGrid.Physics.LinearVelocity.LengthSquared() <= 0.01f)
                 return false;
 
-            var controllers = new List<IMyShipController>();
-            gts.GetBlocksOfType(controllers, c => c.CubeGrid == rootGrid && c.IsFunctional);
-            if (controllers.Count == 0)
-                return false;
-
-            for (int i = 0; i < controllers.Count; i++)
-            {
-                if (controllers[i].IsMainCockpit)
-                    return !controllers[i].DampenersOverride;
-            }
-
-            return !controllers[0].DampenersOverride;
+            return true;
         }
 
         private void UpdateFollowLeaderPhysics(IMyCubeGrid droneGrid, DroneState state)
@@ -1156,6 +1149,7 @@ namespace MadMod
                 AlignGridToTargetOrientation(droneGrid, leaderMatrix);
             }
 
+            bool inZeroG = droneGrid.Physics.Gravity.LengthSquared() <= 0.01f;
             bool shouldCoast = IsRootLeaderCoasting(droneGrid);
 
             if (shouldCoast)
@@ -1179,7 +1173,7 @@ namespace MadMod
             {
                 // Root leader re-enabled dampeners or entered gravity -> immediately resume powered station-keeping
                 state.IsCoasting = false;
-                SetGridDampeners(droneGrid, true);
+                SetGridDampeners(droneGrid, !inZeroG);
                 BroadcastFleetSyncToAllClients();
                 OnFleetStateUpdated?.Invoke();
             }
