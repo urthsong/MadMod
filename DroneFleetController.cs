@@ -1261,6 +1261,7 @@ namespace MadMod
             double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), homeSlot);
             float speedSq = droneGrid.Physics.LinearVelocity.LengthSquared();
 
+            // 1. Final arrival check: within 20m of home slot and nearly stopped (< 1.5 m/s)
             if (distSq <= 400.0 && speedSq <= 2.25f)
             {
                 ReleaseAllFlightOverrides(droneGrid);
@@ -1269,6 +1270,14 @@ namespace MadMod
                 SaveDroneStatesToWorldStorage();
                 BroadcastFleetSyncToAllClients();
                 OnFleetStateUpdated?.Invoke();
+                return;
+            }
+
+            // 2. Final braking zone (within 25m of home slot): release overrides and let dampeners bring the drone to a clean stop
+            if (distSq <= 625.0)
+            {
+                ReleaseAllFlightOverrides(droneGrid);
+                SetGridDampeners(droneGrid, true);
                 return;
             }
 
@@ -1283,12 +1292,8 @@ namespace MadMod
             SetGridDampeners(droneGrid, false);
             FlyGridToTarget(droneGrid, navTarget, Vector3D.Zero, maxSpeed: approachMaxSpeed, brakingDecel: 4.0);
 
-            if (distSq > 625.0)
-                FaceDirection(droneGrid, homeSlot - droneGrid.GetPosition());
-            else
-                ReleaseGyroOverrides(droneGrid);
+            FaceDirection(droneGrid, homeSlot - droneGrid.GetPosition());
         }
-
         private void UpdatePatrolPhysics(IMyCubeGrid droneGrid, DroneState state)
         {
             List<Vector3D> waypoints = (state.PatrolWaypoints != null && state.PatrolWaypoints.Count > 0)
