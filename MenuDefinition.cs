@@ -123,9 +123,10 @@ namespace MadMod
                 new MenuItem("Formation Presets", fleetFormationPresetsMenu),
                 new MenuItem("Stop Follow", () => SendFleetOrder(grid, DroneOrderType.StopFollow)),
                 new MenuItem("Set Formation Offset", () => SendFleetOrder(grid, DroneOrderType.SetFormationOffset)),
-                new MenuItem("Set Home Position", () => SendFleetOrder(grid, DroneOrderType.SetHomePosition)),
-                new MenuItem("Clear Home Position", () => SendFleetOrder(grid, DroneOrderType.ClearHomePosition)),
+                new MenuItem("Set Home Position", () => SendFleetOrder(grid, DroneOrderType.SetHomePosition, grid.EntityId)),
+                new MenuItem("Clear Home Position", () => SendFleetOrder(grid, DroneOrderType.ClearHomePosition, grid.EntityId)),
                 new MenuItem("Return Home", () => SendFleetOrder(grid, DroneOrderType.ReturnHome)),
+                new MenuItem("Return This Ship Home", () => SendFleetOrder(grid, DroneOrderType.ReturnHome, grid.EntityId)),
                 new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(grid, DroneOrderType.AddPatrolWaypoint)),
                 new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(grid, DroneOrderType.ClearPatrolWaypoints)),
                 new MenuItem(fleetPatrolLabel, () => SendFleetOrder(grid, DroneOrderType.Patrol)),
@@ -467,22 +468,27 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
                 var moveAiLabel = GetMoveAiLabel(targetGrid);
 
                 var singleShipCommands = new List<MenuItem>()
-{
-new MenuItem("Telemetry", telemetrySubMenu),
-new MenuItem("Assign Leader", assignLeaderSubMenu),
-new MenuItem("Set Formation Offset", () => SendFleetOrder(commandGrid, DroneOrderType.SetFormationOffset, targetId)),
-new MenuItem("Formation Presets", formationPresetsMenu),
-new MenuItem("Follow Leader", () => SendFleetOrder(commandGrid, DroneOrderType.FollowLeader, targetId)),
-new MenuItem("Stop Follow", () => SendFleetOrder(commandGrid, DroneOrderType.StopFollow, targetId)),
-new MenuItem("Set Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.SetHomePosition, targetId)),
-new MenuItem("Clear Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.ClearHomePosition, targetId)),
-new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)),
-new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)),
-new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)),
-new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)),
-new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)),
-new MenuItem(moveAiLabel, () => SendFleetOrder(commandGrid, DroneOrderType.ToggleMoveAI, targetId)),
-};
+                {
+                    new MenuItem("Telemetry", telemetrySubMenu),
+                    new MenuItem("Assign Leader", assignLeaderSubMenu),
+                    new MenuItem("Set Formation Offset", () => SendFleetOrder(commandGrid, DroneOrderType.SetFormationOffset, targetId)),
+                    new MenuItem("Formation Presets", formationPresetsMenu),
+                    new MenuItem("Follow Leader", () => SendFleetOrder(commandGrid, DroneOrderType.FollowLeader, targetId)),
+                    new MenuItem("Stop Follow", () => SendFleetOrder(commandGrid, DroneOrderType.StopFollow, targetId)),
+                };
+
+                if (currentLeaderId == 0)
+                {
+                    singleShipCommands.Add(new MenuItem("Set Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.SetHomePosition, targetId)));
+                    singleShipCommands.Add(new MenuItem("Clear Home Position", () => SendFleetOrder(commandGrid, DroneOrderType.ClearHomePosition, targetId)));
+                }
+
+                singleShipCommands.Add(new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)));
+                singleShipCommands.Add(new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)));
+                singleShipCommands.Add(new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)));
+                singleShipCommands.Add(new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)));
+                singleShipCommands.Add(new MenuItem("Unassign Leader", () => SendFleetOrder(commandGrid, DroneOrderType.UnassignLeader, targetId)));
+                singleShipCommands.Add(new MenuItem(moveAiLabel, () => SendFleetOrder(commandGrid, DroneOrderType.ToggleMoveAI, targetId)));
                 shipItems.Add(new MenuItem(displayLabel, singleShipCommands));
             }
             return shipItems;
@@ -539,9 +545,9 @@ new MenuItem(moveAiLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Toggl
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
             if (antennas.Count == 0) return;
 
-            // When adding a patrol waypoint for a specific drone (targetDroneId != 0), pass Vector3D.Zero
-            // so DroneFleetController records that drone's own current coordinates instead of the command ship's.
-            Vector3D refPos = (order == DroneOrderType.AddPatrolWaypoint && targetDroneId != 0)
+            bool useOwnPosition = (order == DroneOrderType.AddPatrolWaypoint && targetDroneId != 0)
+                    || (order == DroneOrderType.SetHomePosition);
+            Vector3D refPos = useOwnPosition
                 ? Vector3D.Zero
                 : commandGrid.GetPosition() + (commandGrid.WorldMatrix.Up * 50.0);
 
@@ -558,6 +564,11 @@ new MenuItem(moveAiLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Toggl
                 StringPayload = order.ToString(),
                 BinaryPayload = MyAPIGateway.Utilities.SerializeToBinary(cmdPayload)
             };
+            if (targetDroneId == commandGrid.EntityId)
+            {
+                DroneFleetController.Instance?.ExecuteDroneOrder(commandGrid, cmdPayload);
+                return;
+            }
             GridCommsSession.Instance.TrySendMessage(antennas[0], DroneFleetController.DroneCommandChannel, netWrapper);
         }
         private static void DoNothing() { }

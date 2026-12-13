@@ -313,7 +313,9 @@ namespace MadMod
                     break;
 
                 case DroneRemoteActionType.ReturnHome:
-                    if (state == null || !state.HasHomePosition)
+                    Vector3D rootHome;
+                    long rootLeaderId;
+                    if (state == null || !TryResolveRootHome(state, out rootHome, out rootLeaderId))
                     {
                         feedback = $"{droneGrid.DisplayName}: No home position set!";
                     }
@@ -323,7 +325,7 @@ namespace MadMod
                         {
                             Order = DroneOrderType.ReturnHome,
                             TargetDroneGridId = droneGrid.EntityId,
-                            LeaderGridId = leaderId
+                            LeaderGridId = rootLeaderId
                         });
                         feedback = $"{droneGrid.DisplayName}: Returning Home";
                     }
@@ -580,12 +582,11 @@ namespace MadMod
                     state.CurrentOrder = DroneOrderType.Coast;
                     break;
                 case DroneOrderType.ReturnHome:
-                    if (!state.HasHomePosition && cmd.HomePosition != Vector3D.Zero)
-                    {
-                        state.HomePosition = cmd.HomePosition;
-                        state.HasHomePosition = true;
-                    }
-                    if (!state.HasHomePosition) return;
+                    Vector3D targetHome;
+                    long targetRootId;
+                    if (!TryResolveRootHome(state, out targetHome, out targetRootId))
+                        return;
+
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
                     if (moveBlock != null && moveBlock.Enabled)
@@ -889,7 +890,7 @@ namespace MadMod
                 }
 
                 // 1. Player seated in cockpit: immediately cancel order and yield full manual control
-                if (IsGridControlledByPlayer(droneGrid))
+                if (IsGridControlledByPlayer(droneGrid) && state.CurrentOrder != DroneOrderType.ReturnHome)
                 {
                     if (state.CurrentOrder != DroneOrderType.None || state.IsInCombatOverride)
                     {
@@ -955,11 +956,10 @@ namespace MadMod
                             UpdateFollowLeaderPhysics(droneGrid, state);
                         break;
                     case DroneOrderType.Coast:
-                        if (state.LeaderGridId != 0)
-                            UpdateSpaceCoastPhysics(droneGrid, state);
-                        break;
                     case DroneOrderType.ReturnHome:
-                        if (state.HasHomePosition)
+                        Vector3D resolvedHome;
+                        long resolvedRootId;
+                        if (TryResolveRootHome(state, out resolvedHome, out resolvedRootId))
                             UpdateReturnHomePhysics(droneGrid, state);
                         break;
                     case DroneOrderType.Patrol:
@@ -1232,29 +1232,72 @@ namespace MadMod
 
         private Vector3D GetDroneHomeTarget(DroneState state)
         {
-            if (state.HasFormationOffset && state.FormationLocalOffset.LengthSquared() >= 900.0)
+            Vector3D rootHome;
+            long rootLeaderId;
+            if (!TryResolveRootHome(state, out rootHome, out rootLeaderId))
+                return Vector3D.Zero;
+
+            // Independent ship / root mothership returns directly to its exact saved coordinate
+            if (state.LeaderGridId == 0)
+                return rootHome;
+
+            // Subordinate drones form a collision-free radial ring around the root mothership's Home
+            var peers = new List<long>();
+            foreach (var kvp in _droneStates)
             {
-                return state.HomePosition + state.FormationLocalOffset;
+                if (kvp.Value.LeaderGridId != 0 && GetRootLeaderId(kvp.Key) == rootLeaderId)
+                    peers.Add(kvp.Key);
             }
+            peers.Sort();
 
-            double radius = 80.0;
-            if (GridCommsNetworkManager.Settings != null && GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters >= 10.0)
-            {
-                radius = GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters;
-            }
+            int slotIndex = peers.IndexOf(state.DroneGridId);
+            if (slotIndex < 0) slotIndex = 0;
 
-            int slotIndex = (int)(Math.Abs(state.DroneGridId) % 12);
-            double angleRad = slotIndex * (Math.PI * 2.0 / 12.0);
-
-            Vector3D standoffOffset = new Vector3D(
-                Math.Cos(angleRad) * radius,
-                45.0,
-                Math.Sin(angleRad) * radius
-            );
-
-            return state.HomePosition + standoffOffset;
+            double angle = slotIndex * (Math.PI * 2.0 / Math.Max(1, peers.Count));
+            double ringRadius = 60.0 + (peers.Count * 15.0);
+            return rootHome + new Vector3D(Math.Cos(angle) * ringRadius, 0.0, Math.Sin(angle) * ringRadius);
         }
 
+        private long ResolveRootShipId(long gridId)
+        {
+            long current = gridId;
+            var visited = new HashSet<long>();
+            while (current != 0 && visited.Add(current))
+            {
+                DroneState st;
+                if (_droneStates.TryGetValue(current, out st) && st.LeaderGridId != 0)
+                    current = st.LeaderGridId;
+                else
+                    break;
+            }
+            return current;
+        }
+
+        private bool TryResolveRootHome(DroneState state, out Vector3D rootHome, out long rootLeaderId)
+        {
+            rootHome = Vector3D.Zero;
+            rootLeaderId = 0;
+            if (state == null) return false;
+
+            rootLeaderId = ResolveRootShipId(state.DroneGridId);
+            if (rootLeaderId == 0) return false;
+
+            DroneState rootState;
+            if (_droneStates.TryGetValue(rootLeaderId, out rootState) && rootState.HasHomePosition)
+            {
+                rootHome = rootState.HomePosition;
+                return true;
+            }
+
+            // Fallback: if this drone still has its own legacy HomePosition saved, use it
+            if (state.HasHomePosition)
+            {
+                rootHome = state.HomePosition;
+                return true;
+            }
+
+            return false;
+        }
         private void UpdateReturnHomePhysics(IMyCubeGrid droneGrid, DroneState state)
         {
             Vector3D homeSlot = GetDroneHomeTarget(state);
@@ -2179,6 +2222,8 @@ namespace MadMod
             DroneState s;
             return _droneStates.TryGetValue(gridId, out s) ? s : null;
         }
+
+
         public void GetFleetSummaryForLeader(long leaderGridId, out int totalDrones, out int activeCount, out int combatCount, out float lowestPowerPct, out float lowestHullPct)
         {
             totalDrones = 0;
