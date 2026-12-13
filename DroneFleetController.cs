@@ -143,7 +143,10 @@ namespace MadMod
 
             return isSubLeader ? $"[LEAD|{orderTag}]" : $"[{orderTag}]";
         }
-
+        public List<long> GetAllRegisteredGridIds()
+        {
+            return new List<long>(_droneStates.Keys);
+        }
         private void OnFleetSyncReceived(ushort handlerId, byte[] rawBytes, ulong senderSteamId, bool isFromServer)
         {
             if (rawBytes == null || rawBytes.Length == 0) return;
@@ -689,6 +692,28 @@ namespace MadMod
                         }
                     }
                     break;
+                case DroneOrderType.SetFailsafePolicy:
+                    switch (cmd.FailsafeRuleIndex)
+                    {
+                        case 1: // Battery
+                            if (cmd.FailsafeToggleOnly) state.FailsafeBatteryEnabled = !state.FailsafeBatteryEnabled;
+                            else state.FailsafeBatteryPercent = MathHelper.Clamp(cmd.FailsafeValue, 1f, 95f);
+                            break;
+                        case 2: // Hydrogen
+                            if (cmd.FailsafeToggleOnly) state.FailsafeHydrogenEnabled = !state.FailsafeHydrogenEnabled;
+                            else state.FailsafeHydrogenPercent = MathHelper.Clamp(cmd.FailsafeValue, 1f, 95f);
+                            break;
+                        case 3: // Hull Integrity
+                            if (cmd.FailsafeToggleOnly) state.FailsafeHullEnabled = !state.FailsafeHullEnabled;
+                            else state.FailsafeHullPercent = MathHelper.Clamp(cmd.FailsafeValue, 5f, 99f);
+                            break;
+                        case 4: // Prolonged [NO-COMM]
+                            if (cmd.FailsafeToggleOnly) state.FailsafeNoCommEnabled = !state.FailsafeNoCommEnabled;
+                            else state.FailsafeNoCommSeconds = MathHelper.Clamp((int)Math.Round(cmd.FailsafeValue), 5, 600);
+                            break;
+                    }
+                    state.FailsafeTriggered = false;
+                    break;
             }
             SaveDroneStatesToWorldStorage();
             BroadcastFleetSyncToAllClients();
@@ -906,10 +931,10 @@ namespace MadMod
                 }
 
                 // 2. Antenna Off / Not Broadcasting: pause all drone orders without deleting them
-                var myComm = GetFirstWorkingBlock<IMyRadioAntenna>(droneGrid);
-                bool antennaOffline = (myComm == null || !myComm.IsBroadcasting);
+                bool antennaOffline = !IsDroneInCommsRange(droneGrid, state);
                 if (antennaOffline)
                 {
+                    state.OfflineTicksCounter++; //TODO still need to add all the code to use this
                     if (!state.IsAntennaOffline)
                     {
                         state.IsAntennaOffline = true;
@@ -1991,21 +2016,6 @@ namespace MadMod
             }
         }
 
-        private void SetAiBehavior(IMyFunctionalBlock block, bool active)
-        {
-            if (block == null) return;
-            if (block.GetProperty("ActivateBehavior") != null)
-            {
-                block.SetValueBool("ActivateBehavior", active);
-            }
-            else
-            {
-                var action = block.GetActionWithName(active ? "ActivateBehavior_On" : "ActivateBehavior_Off");
-                if (action != null)
-                    action.Apply(block);
-            }
-        }
-
 
         public static MyRelationsBetweenPlayerAndBlock GetGridRelationToPlayer(IMyCubeGrid grid, long playerIdentityId)
         {
@@ -2221,6 +2231,43 @@ namespace MadMod
         {
             DroneState s;
             return _droneStates.TryGetValue(gridId, out s) ? s : null;
+        }
+
+        private bool IsDroneInCommsRange(IMyCubeGrid droneGrid, DroneState state)
+        {
+            if (droneGrid == null || droneGrid.MarkedForClose)
+                return false;
+
+            // Independent / root ship (no leader) only needs its own broadcasting antenna
+            if (state == null || state.LeaderGridId == 0)
+            {
+                var selfAnt = GetFirstWorkingBlock<IMyRadioAntenna>(droneGrid);
+                return selfAnt != null && selfAnt.IsBroadcasting;
+            }
+
+            // Check if GridCommsSession reports a valid radio/laser relay path from leader (or root) to this drone
+            if (GridCommsSession.Instance != null)
+            {
+                IMyEntity leaderEnt;
+                if (MyAPIGateway.Entities.TryGetEntityById(state.LeaderGridId, out leaderEnt) && !leaderEnt.MarkedForClose)
+                {
+                    var leaderGrid = leaderEnt as IMyCubeGrid;
+                    if (leaderGrid != null)
+                    {
+                        var reachable = GridCommsSession.Instance.GetReachableFriendlyGrids(leaderGrid);
+                        if (reachable != null)
+                        {
+                            for (int i = 0; i < reachable.Count; i++)
+                            {
+                                if (reachable[i] != null && reachable[i].EntityId == droneGrid.EntityId)
+                                    return true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
         }
 
 

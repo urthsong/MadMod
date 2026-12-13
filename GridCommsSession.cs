@@ -334,12 +334,14 @@ namespace MadMod
                 if (radio != null)
                 {
                     double rangeSq = (double)radio.Radius * radio.Radius;
-
                     foreach (var targetRadio in validRadios)
                     {
                         if (!unvisitedAntennas.Contains(targetRadio)) continue;
+                        
+                        double srcRangeSq = (double)radio.Radius * radio.Radius;
+                        double dstRangeSq = (double)targetRadio.Radius * targetRadio.Radius;
                         double distSq = Vector3D.DistanceSquared(currentPos, targetRadio.GetPosition());
-                        if (distSq <= rangeSq)
+                        if (distSq <= srcRangeSq && distSq <= dstRangeSq)
                         {
                             RelaxGridGroup(targetRadio.CubeGrid, currentDist + Math.Sqrt(distSq), gridDistances, validRadios, validLasers, antennaDistances);
                         }
@@ -427,7 +429,8 @@ namespace MadMod
         {
             if (block == null || block.MarkedForClose || !block.IsWorking)
                 return false;
-            return block.GetUserRelationToOwner(senderOwnerId) != MyRelationsBetweenPlayerAndBlock.Enemies;
+            var rel = block.GetUserRelationToOwner(senderOwnerId);
+            return rel == MyRelationsBetweenPlayerAndBlock.Owner || rel == MyRelationsBetweenPlayerAndBlock.Friends;
         }
     }
 }

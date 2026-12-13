@@ -397,7 +397,32 @@ namespace MadMod
         {
             var shipItems = new List<MenuItem>();
             var reachableGrids = GridCommsSession.Instance?.GetReachableFriendlyGrids(commandGrid);
-            if (reachableGrids == null || reachableGrids.Count == 0)
+            var knownIds = new HashSet<long>();
+            for (int i = 0; i < reachableGrids.Count; i++)
+                knownIds.Add(reachableGrids[i].EntityId);
+                            // Keep registered fleet drones visible in the menu even when out of antenna range so [NO-COMM] displays
+            var registeredIds = DroneFleetController.Instance?.GetAllRegisteredGridIds();
+            if (registeredIds != null)
+            {
+                for (int i = 0; i < registeredIds.Count; i++)
+                {
+                    long regId = registeredIds[i];
+                    if (regId == commandGrid.EntityId || knownIds.Contains(regId))
+                        continue;
+
+                    var dState = DroneFleetController.Instance?.GetDroneState(regId);
+                    if (dState == null || dState.LeaderGridId == 0)
+                        continue;
+
+                    var ent = MyAPIGateway.Entities.GetEntityById(regId) as IMyCubeGrid;
+                    if (ent != null && !ent.MarkedForClose && !ent.IsStatic)
+                    {
+                        reachableGrids.Add(ent);
+                        knownIds.Add(regId);
+                    }
+                }
+            }
+            if (reachableGrids.Count == 0)
             {
                 shipItems.Add(new MenuItem("(No Reachable Ships)", DoNothing));
                 return shipItems;

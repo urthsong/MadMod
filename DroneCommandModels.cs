@@ -42,7 +42,8 @@ namespace MadMod
         AddPatrolWaypoint = 13,
         ClearPatrolWaypoints = 14,
         MoveToDestination = 15,
-        ClearDestination = 16
+        ClearDestination = 16,
+        SetFailsafePolicy = 17,
     }
 
     public enum FormationPresetType : byte
@@ -74,6 +75,15 @@ namespace MadMod
 
         [ProtoMember(6)]
         public long TargetEntityId;
+
+        [ProtoMember(7)]
+        public int FailsafeRuleIndex;   // 1 = Battery, 2 = Hydrogen, 3 = Hull, 4 = NoComm
+
+        [ProtoMember(8)]
+        public bool FailsafeToggleOnly; // true = flip Enabled; false = set threshold value
+
+        [ProtoMember(9)]
+        public float FailsafeValue;     // percentage (0-100) or seconds
     }
 
     [ProtoContract]
@@ -111,6 +121,30 @@ namespace MadMod
 
         [ProtoMember(11)]
         public bool IsCoasting;
+
+        [ProtoMember(12)]
+        public bool FailsafeBatteryEnabled;
+
+        [ProtoMember(13)]
+        public float FailsafeBatteryPercent;
+
+        [ProtoMember(14)]
+        public bool FailsafeHydrogenEnabled;
+
+        [ProtoMember(15)]
+        public float FailsafeHydrogenPercent;
+
+        [ProtoMember(16)]
+        public bool FailsafeHullEnabled;
+
+        [ProtoMember(17)]
+        public float FailsafeHullPercent;
+
+        [ProtoMember(18)]
+        public bool FailsafeNoCommEnabled;
+
+        [ProtoMember(19)]
+        public int FailsafeNoCommSeconds;
     }
 
     [ProtoContract]
@@ -140,6 +174,20 @@ namespace MadMod
         public bool IsAntennaOffline;
         public bool IsCoasting;
         public long TargetEntityId;
+        public bool FailsafeBatteryEnabled = true;
+        public float FailsafeBatteryPercent = 20f;
+        public bool FailsafeHydrogenEnabled = false;
+        public float FailsafeHydrogenPercent = 30f;
+        public bool FailsafeHullEnabled = true;
+        public float FailsafeHullPercent = 80f;
+        public bool FailsafeNoCommEnabled = true;
+        public int FailsafeNoCommSeconds = 30;
+
+        [System.Xml.Serialization.XmlIgnore]
+        public int OfflineTicksCounter;
+
+        [System.Xml.Serialization.XmlIgnore]
+        public bool FailsafeTriggered;
 
         [XmlIgnore]
         public Vector3D CachedAvoidanceOffset;
