@@ -256,8 +256,6 @@ namespace MadMod
                             st.TrackedEntityId = e.TrackedEntityId;
                             st.IsSelfStopping = e.IsSelfStopping;
                             st.IsCruiseAligning = e.IsCruiseAligning;
-                            st.IsSelfStopping = e.IsSelfStopping;
-                            st.IsCruiseAligning = e.IsCruiseAligning;
                         }
                     }
                     OnNavStateUpdated?.Invoke();
@@ -453,6 +451,10 @@ namespace MadMod
                     }
                     break;
                 case NavCommandType.ToggleFlightMode:
+                    state.IsSelfStopping = false;
+                    state.IsCruiseAligning = false;
+                    ReleaseSelfShipOverrides(grid);
+                    SetSelfDampeners(grid, true);
                     state.FlightMode = state.FlightMode == SelfFlightMode.Standard
                     ? SelfFlightMode.SingleAxis
                     : SelfFlightMode.Standard;
@@ -821,11 +823,6 @@ namespace MadMod
                 UpdateSelfShipSingleAxisAutopilot(grid, state);
                 return;
             }
-            if (state.FlightMode == SelfFlightMode.SingleAxis)
-            {
-                ExecuteSingleAxisBurnAndCoast(grid, state.MyDestination, 100.0, Vector3D.Zero);
-                return;
-            }
 
             if (!state.HasMyDestination)
             {
@@ -932,18 +929,17 @@ namespace MadMod
 
                     if (burnDone)
                     {
+                        state.CruiseAlignTicks++;
                         Vector3D fwd = GetSelfReferenceMatrix(grid).Forward;
-                        double angVelSq = grid.Physics.AngularVelocity.LengthSquared();
-                        if (Vector3D.Dot(fwd, cruiseDir) >= 0.996 && angVelSq < 0.0009)
+                        bool aligned = Vector3D.Dot(fwd, cruiseDir) >= 0.990 && grid.Physics.AngularVelocity.LengthSquared() < 0.01;
+                        if (aligned || state.CruiseAlignTicks >= 240)
                         {
                             state.IsCruiseAligning = false;
+                            state.CruiseAlignTicks = 0;
                             ReleaseSelfGyros(grid);
                             BroadcastNavSync();
                         }
-                        else
-                        {
-                            AlignSelfNoseToDirection(grid, cruiseDir);
-                        }
+                        else AlignSelfNoseToDirection(grid, cruiseDir);
                     }
                 }
                 return;
