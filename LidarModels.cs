@@ -20,7 +20,8 @@ namespace MadMod
         RequestNavSync = 11,
         SetGridStandoffOverride = 12,
         ToggleAlignTo = 13,
-        ToggleFlightMode = 14
+        ToggleFlightMode = 14,
+        ChangeCruiseDirection = 15,
     }
 
     public enum SelfFlightMode : byte { Standard = 0, SingleAxis = 1 }
@@ -48,6 +49,9 @@ namespace MadMod
 
         [ProtoMember(7)]
         public double StandoffOverrideMeters;
+
+        [ProtoMember(8)]
+        public Vector3D HeadingOverride;
     }
 
     [ProtoContract]
@@ -121,6 +125,12 @@ namespace MadMod
 
         [ProtoMember(13)]
         public long TrackedEntityId;
+
+        [ProtoMember(14)]
+        public bool IsSelfStopping;
+
+        [ProtoMember(15)]
+        public bool IsCruiseAligning;
     }
 
     [ProtoContract]
@@ -148,6 +158,9 @@ namespace MadMod
         public SelfFlightMode FlightMode;
         public long TrackedEntityId;
         public Vector3D LastKnownTargetVelocity;
+        public bool IsSelfStopping;
+        public Vector3D CruiseDirection;
+        public bool IsCruiseAligning;
     }
     public class PlayerShipStandoffEntry
     {
