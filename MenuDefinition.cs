@@ -44,12 +44,15 @@ namespace MadMod
             // --- NAV & LIDAR MENU ---
             var navState = LidarNavSession.Instance?.GetOrCreateNavState(grid.EntityId);
             var lidarSubMenu = BuildLidarSubMenu(grid, gts, navState);
-
-            string moveLabel = "Move";
-            if (navState != null && navState.HasMyDestination)
+            string moveLabel = "Move (Forward)";
+            if (navState != null)
             {
-                string activeTag = navState.IsSelfMoving ? " [ACTIVE]" : "";
-                moveLabel = $"Move ({navState.MyDestination.X:F0}, {navState.MyDestination.Y:F0}, {navState.MyDestination.Z:F0}){activeTag}";
+                string activeTag = navState.IsSelfStopping ? " [STOPPING]"
+    : (navState.IsCruiseAligning ? " [ALIGNING]"
+    : (navState.IsSelfMoving ? " [ACTIVE]" : ""));
+                moveLabel = navState.HasMyDestination
+                    ? $"Move ({navState.MyDestination.X:F0}, {navState.MyDestination.Y:F0}, {navState.MyDestination.Z:F0}){activeTag}"
+                    : $"Move (Forward){activeTag}";
             }
             // Inside BuildMenuTreeForGrid, right before building navSubMenu:
             bool hasStandoffOverride = false;
@@ -101,8 +104,12 @@ namespace MadMod
                 new MenuItem(flightModeLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleFlightMode)),
                 new MenuItem("Set Target", BuildSetMyDestinSubMenu(grid, navState)),
                 new MenuItem(moveLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleSelfMove)),
-                new MenuItem(standoffMenuLabel, standoffSubMenu),
             };
+            if (navState != null && navState.FlightMode == SelfFlightMode.SingleAxis && !navState.HasMyDestination)
+            {
+                navSubMenu.Add(new MenuItem("Change Direction", () => SendNavCmd(grid.EntityId, NavCommandType.ChangeCruiseDirection)));
+            }
+            navSubMenu.Add(new MenuItem(standoffMenuLabel, standoffSubMenu));
             rootItems.Add(new MenuItem("Nav", navSubMenu));
 
             // --- DRONES MENU ---
