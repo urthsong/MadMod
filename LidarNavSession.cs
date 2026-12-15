@@ -256,6 +256,8 @@ namespace MadMod
                             st.TrackedEntityId = e.TrackedEntityId;
                             st.IsSelfStopping = e.IsSelfStopping;
                             st.IsCruiseAligning = e.IsCruiseAligning;
+                            st.IsSelfStopping = e.IsSelfStopping;
+                            st.IsCruiseAligning = e.IsCruiseAligning;
                         }
                     }
                     OnNavStateUpdated?.Invoke();
