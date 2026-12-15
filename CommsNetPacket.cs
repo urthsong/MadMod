@@ -179,6 +179,73 @@ namespace MadMod
                     MyAPIGateway.Multiplayer.SendMessageToServer(NetworkHandlerId, MyAPIGateway.Utilities.SerializeToBinary(req), reliable: true);
                 }
             }
+            else if (trimmed.StartsWith("/madmod failsafe", StringComparison.OrdinalIgnoreCase))
+            {
+                sendToOthers = false;
+
+                var ctrlBlock = MyAPIGateway.Session?.ControlledObject as IMyCubeBlock;
+                IMyCubeGrid controlledGrid = ctrlBlock != null ? (ctrlBlock.CubeGrid.GetTopMostParent() as IMyCubeGrid ?? ctrlBlock.CubeGrid) : null;
+
+                string remainder = trimmed.Length > "/madmod failsafe".Length
+                    ? trimmed.Substring("/madmod failsafe".Length).Trim()
+                    : "";
+                string[] args = remainder.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+
+                if (args.Length < 2)
+                {
+                    MyAPIGateway.Utilities.ShowMessage("MadMod", "Usage: /madmod failsafe <battery|hydrogen|hull|nocomm> <value|on|off> [shipName]");
+                    return;
+                }
+
+                int ruleIndex = 0;
+                switch (args[0].Trim().ToLowerInvariant())
+                {
+                    case "battery": case "bat": case "power": ruleIndex = 1; break;
+                    case "hydrogen": case "hydro": case "h2": ruleIndex = 2; break;
+                    case "hull": case "integrity": ruleIndex = 3; break;
+                    case "nocomm": case "comm": case "comms": ruleIndex = 4; break;
+                }
+                if (ruleIndex == 0)
+                {
+                    MyAPIGateway.Utilities.ShowMessage("MadMod", "Unknown rule. Use: battery, hydrogen, hull, or nocomm.");
+                    return;
+                }
+
+                string valArg = args[1].Trim().TrimEnd('%', 's', 'S');
+                bool toggleOnly = false;
+                bool explicitEnable = true;
+                float numVal = 0f;
+
+                if (valArg.Equals("on", StringComparison.OrdinalIgnoreCase) || valArg.Equals("enable", StringComparison.OrdinalIgnoreCase))
+                {
+                    toggleOnly = true;
+                    explicitEnable = true;
+                }
+                else if (valArg.Equals("off", StringComparison.OrdinalIgnoreCase) || valArg.Equals("disable", StringComparison.OrdinalIgnoreCase))
+                {
+                    toggleOnly = true;
+                    explicitEnable = false;
+                }
+                else if (!float.TryParse(valArg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out numVal))
+                {
+                    MyAPIGateway.Utilities.ShowMessage("MadMod", $"Invalid value '{args[1]}'. Enter a number or 'on'/'off'.");
+                    return;
+                }
+
+                string targetShip = args.Length >= 3 ? string.Join(" ", args, 2, args.Length - 2) : null;
+                if (controlledGrid == null && string.IsNullOrWhiteSpace(targetShip))
+                {
+                    MyAPIGateway.Utilities.ShowMessage("MadMod", "Sit in a cockpit or specify a ship name: /madmod failsafe <rule> <value> <shipName>");
+                    return;
+                }
+
+                string reply = null;
+                if (DroneFleetController.Instance != null)
+                    DroneFleetController.Instance.TryApplyFailsafeChatCommand(controlledGrid, targetShip, ruleIndex, toggleOnly, explicitEnable, numVal, out reply);
+                if (!string.IsNullOrEmpty(reply))
+                    MyAPIGateway.Utilities.ShowMessage("MadMod", reply);
+                return;
+            }
         }
 
         private void ShowHelpInChat()
@@ -188,6 +255,7 @@ namespace MadMod
             MyAPIGateway.Utilities.ShowMessage("  /madmod reload", "Reload MadModConfig.xml from World Storage (Admin).");
             MyAPIGateway.Utilities.ShowMessage("  /madmod reset", "Reset settings to defaults and save to XML (Admin).");
             MyAPIGateway.Utilities.ShowMessage("  /madmod set <prop> <val>", "Update a setting, save to XML, and sync (Admin).");
+            MyAPIGateway.Utilities.ShowMessage("  /madmod failsafe <rule> <value> <shipName>", "Apply failsafe settings to a specific ship or the one you are controlling.");
             MyAPIGateway.Utilities.ShowMessage("Valid Properties", "MinTicksBetweenSends, MaxQueueSize, SpeedOfLight, DeliveryRadius, ThrustMultiplier, StandoffRadius, AvoidFriendly, LookAhead, Clearance");
         }
 
@@ -529,7 +597,8 @@ namespace MadMod
                 if (constProperty)
                 {
                     SendChatToPlayer(requesterSteamId, $"Not allowed to change.");
-                } else
+                }
+                else
                 {
                     SendChatToPlayer(requesterSteamId, $"Invalid value '{rawVal}' for {parts[0]}.");
                 }
