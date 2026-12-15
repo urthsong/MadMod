@@ -127,6 +127,7 @@ namespace MadMod
                 new MenuItem("Clear Home Position", () => SendFleetOrder(grid, DroneOrderType.ClearHomePosition, grid.EntityId)),
                 new MenuItem("Return Home", () => SendFleetOrder(grid, DroneOrderType.ReturnHome)),
                 new MenuItem("Return This Ship Home", () => SendFleetOrder(grid, DroneOrderType.ReturnHome, grid.EntityId)),
+                new MenuItem("Ship Auto-Return Policy", BuildAutoReturnPolicySubMenu(grid, grid.EntityId,DroneFleetController.Instance?.GetDroneState(grid.EntityId))),
                 new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(grid, DroneOrderType.AddPatrolWaypoint)),
                 new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(grid, DroneOrderType.ClearPatrolWaypoints)),
                 new MenuItem(fleetPatrolLabel, () => SendFleetOrder(grid, DroneOrderType.Patrol)),
@@ -400,7 +401,7 @@ namespace MadMod
             var knownIds = new HashSet<long>();
             for (int i = 0; i < reachableGrids.Count; i++)
                 knownIds.Add(reachableGrids[i].EntityId);
-                            // Keep registered fleet drones visible in the menu even when out of antenna range so [NO-COMM] displays
+            // Keep registered fleet drones visible in the menu even when out of antenna range so [NO-COMM] displays
             var registeredIds = DroneFleetController.Instance?.GetAllRegisteredGridIds();
             if (registeredIds != null)
             {
@@ -509,6 +510,7 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
                 }
 
                 singleShipCommands.Add(new MenuItem("Return Home", () => SendFleetOrder(commandGrid, DroneOrderType.ReturnHome, targetId)));
+                singleShipCommands.Add(new MenuItem("Auto-Return Policy", BuildAutoReturnPolicySubMenu(commandGrid, targetId, dState)));
                 singleShipCommands.Add(new MenuItem("Add Patrol Waypoint", () => SendFleetOrder(commandGrid, DroneOrderType.AddPatrolWaypoint, targetId)));
                 singleShipCommands.Add(new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(commandGrid, DroneOrderType.ClearPatrolWaypoints, targetId)));
                 singleShipCommands.Add(new MenuItem(shipPatrolLabel, () => SendFleetOrder(commandGrid, DroneOrderType.Patrol, targetId)));
@@ -517,6 +519,34 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
                 shipItems.Add(new MenuItem(displayLabel, singleShipCommands));
             }
             return shipItems;
+        }
+
+        private static List<MenuItem> BuildAutoReturnPolicySubMenu(IMyCubeGrid cmdGrid, long shipId, DroneState st)
+        {
+            bool bOn = st == null || st.FailsafeBatteryEnabled;
+            float bPct = st != null ? st.FailsafeBatteryPercent : 20f;
+            bool hOn = st != null && st.FailsafeHydrogenEnabled;
+            float hPct = st != null ? st.FailsafeHydrogenPercent : 30f;
+            bool uOn = st == null || st.FailsafeHullEnabled;
+            float uPct = st != null ? st.FailsafeHullPercent : 80f;
+            bool nOn = st == null || st.FailsafeNoCommEnabled;
+            int nSec = st != null ? st.FailsafeNoCommSeconds : 30;
+            return new List<MenuItem> {
+        new MenuItem($"Battery ({(bOn ? "ON" : "OFF")} @ {bPct:F0}%)", BuildRuleMenu(cmdGrid, shipId, 1, bOn, bPct, new[] { 10f, 20f, 30f, 50f }, "%")),
+        new MenuItem($"Hydrogen ({(hOn ? "ON" : "OFF")} @ {hPct:F0}%)", BuildRuleMenu(cmdGrid, shipId, 2, hOn, hPct, new[] { 15f, 30f, 40f, 50f }, "%")),
+        new MenuItem($"Hull ({(uOn ? "ON" : "OFF")} @ {uPct:F0}%)", BuildRuleMenu(cmdGrid, shipId, 3, uOn, uPct, new[] { 50f, 70f, 80f, 90f }, "%")),
+        new MenuItem($"No-Comm ({(nOn ? "ON" : "OFF")} @ {nSec}s)", BuildRuleMenu(cmdGrid, shipId, 4, nOn, nSec, new[] { 15f, 30f, 60f, 120f }, "s"))
+    };
+        }
+        private static List<MenuItem> BuildRuleMenu(IMyCubeGrid cmdGrid, long shipId, int idx, bool isOn, float cur, float[] presets, string unit)
+        {
+            var list = new List<MenuItem> { new MenuItem(isOn ? "Disable Rule" : "Enable Rule", () => SendFleetOrder(cmdGrid, DroneOrderType.SetFailsafePolicy, shipId, 0, idx, true, 0f)) };
+            foreach (float p in presets)
+            {
+                float v = p;
+                list.Add(new MenuItem($"{v:F0}{unit}{(Math.Abs(cur - v) < 0.5f ? " [ACTIVE]" : "")}", () => SendFleetOrder(cmdGrid, DroneOrderType.SetFailsafePolicy, shipId, 0, idx, false, v)));
+            }
+            return list;
         }
         private static void SendFormationPreset(IMyCubeGrid commandGrid, FormationPresetType preset, long targetDroneId = 0, long overrideLeaderId = 0)
         {
@@ -560,7 +590,7 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
             return "Toggle Move AI [NO MOVE AI BLOCK]";
         }
 
-        private static void SendFleetOrder(IMyCubeGrid commandGrid, DroneOrderType order, long targetDroneId = 0, long overrideLeaderId = 0)
+        private static void SendFleetOrder(IMyCubeGrid commandGrid, DroneOrderType order, long targetDroneId = 0, long overrideLeaderId = 0, int failsafeRuleIndex = 0, bool failsafeToggleOnly = false, float failsafeValue = 0f)
         {
             if (!MyAPIGateway.Session.IsServer || GridCommsSession.Instance == null)
                 return;
@@ -581,6 +611,9 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
                 Order = order,
                 TargetDroneGridId = targetDroneId,
                 LeaderGridId = overrideLeaderId != 0 ? overrideLeaderId : commandGrid.EntityId,
+                FailsafeRuleIndex = failsafeRuleIndex,
+                FailsafeToggleOnly = failsafeToggleOnly,
+                FailsafeValue = failsafeValue,
                 HomePosition = refPos
             };
             var netWrapper = new CommsNetPacket

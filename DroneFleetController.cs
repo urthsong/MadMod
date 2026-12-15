@@ -179,7 +179,15 @@ namespace MadMod
                                 SyncedHydrogenPercent = e.HydrogenPercent,
                                 SyncedIntegrityPercent = e.HullIntegrityPercent,
                                 IsAntennaOffline = e.IsAntennaOffline,
-                                IsCoasting = e.IsCoasting
+                                IsCoasting = e.IsCoasting,
+                                FailsafeBatteryEnabled = e.FailsafeBatteryEnabled,
+                                FailsafeBatteryPercent = e.FailsafeBatteryPercent,
+                                FailsafeHydrogenEnabled = e.FailsafeHydrogenEnabled,
+                                FailsafeHydrogenPercent = e.FailsafeHydrogenPercent,
+                                FailsafeHullEnabled = e.FailsafeHullEnabled,
+                                FailsafeHullPercent = e.FailsafeHullPercent,
+                                FailsafeNoCommEnabled = e.FailsafeNoCommEnabled,
+                                FailsafeNoCommSeconds = e.FailsafeNoCommSeconds
                             };
                         }
                     }
@@ -435,6 +443,14 @@ namespace MadMod
                     PatrolWaypointCount = kvp.Value.PatrolWaypoints?.Count ?? 0,
                     IsAntennaOffline = kvp.Value.IsAntennaOffline,
                     IsCoasting = kvp.Value.IsCoasting,
+                    FailsafeBatteryEnabled = kvp.Value.FailsafeBatteryEnabled,
+                    FailsafeBatteryPercent = kvp.Value.FailsafeBatteryPercent,
+                    FailsafeHydrogenEnabled = kvp.Value.FailsafeHydrogenEnabled,
+                    FailsafeHydrogenPercent = kvp.Value.FailsafeHydrogenPercent,
+                    FailsafeHullEnabled = kvp.Value.FailsafeHullEnabled,
+                    FailsafeHullPercent = kvp.Value.FailsafeHullPercent,
+                    FailsafeNoCommEnabled = kvp.Value.FailsafeNoCommEnabled,
+                    FailsafeNoCommSeconds = kvp.Value.FailsafeNoCommSeconds,
                     SpeedMetersPerSec = spd,
                     PowerPercent = pwr,
                     HydrogenPercent = h2,
@@ -930,11 +946,15 @@ namespace MadMod
                     continue;
                 }
 
-                // 2. Antenna Off / Not Broadcasting: pause all drone orders without deleting them
+                // 2. Antenna Off / Out of Range: pause orders unless [NO-COMM] failsafe triggered ReturnHome
                 bool antennaOffline = !IsDroneInCommsRange(droneGrid, state);
                 if (antennaOffline)
                 {
-                    state.OfflineTicksCounter++; //TODO still need to add all the code to use this
+
+                    //if (state.OfflineTicksCounter == 1 || state.OfflineTicksCounter % 300 == 0)
+                    // MyAPIGateway.Utilities.ShowMessage("DEBUG MadMod", $"{droneGrid.DisplayName} NO-COMM: {state.OfflineTicksCounter}/{state.FailsafeNoCommSeconds * 60} (En:{state.FailsafeNoCommEnabled}, Trig:{state.FailsafeTriggered})");
+
+                    state.OfflineTicksCounter++;
                     if (!state.IsAntennaOffline)
                     {
                         state.IsAntennaOffline = true;
@@ -944,17 +964,30 @@ namespace MadMod
                         BroadcastFleetSyncToAllClients();
                         OnFleetStateUpdated?.Invoke();
                     }
-                    else
+
+                    bool noCommTripped = state.FailsafeNoCommEnabled
+                        && state.OfflineTicksCounter >= state.FailsafeNoCommSeconds * 60;
+                    if (noCommTripped && !state.FailsafeTriggered)
+                    {
+                        TriggerAutoReturnHome(droneGrid, state);
+                    }
+
+                    // Only let execution fall through to flight physics if [NO-COMM] failsafe triggered ReturnHome
+                    if (!(state.CurrentOrder == DroneOrderType.ReturnHome && state.FailsafeTriggered))
                     {
                         ReleaseAllFlightOverrides(droneGrid);
+                        continue;
                     }
-                    continue;
                 }
-                else if (state.IsAntennaOffline)
+                else
                 {
-                    state.IsAntennaOffline = false;
-                    BroadcastFleetSyncToAllClients();
-                    OnFleetStateUpdated?.Invoke();
+                    state.OfflineTicksCounter = 0;
+                    if (state.IsAntennaOffline)
+                    {
+                        state.IsAntennaOffline = false;
+                        BroadcastFleetSyncToAllClients();
+                        OnFleetStateUpdated?.Invoke();
+                    }
                 }
 
                 // 3. Magnetic plate / landing gear locked or docked to leader: hold overrides while parked
@@ -967,6 +1000,26 @@ namespace MadMod
                 if (checkCombat)
                 {
                     CheckCombatOverrideAndAutoResume(droneGrid, state);
+
+                    // Evaluate Battery, Hydrogen, and Hull Integrity failsafe thresholds once per second
+                    if (!state.FailsafeTriggered && state.CurrentOrder != DroneOrderType.ReturnHome)
+                    {
+                        float spd, pwr, h2, hull;
+                        SampleGridTelemetry(droneGrid, out spd, out pwr, out h2, out hull);
+                        state.SyncedSpeed = spd;
+                        state.SyncedPowerPercent = pwr;
+                        state.SyncedHydrogenPercent = h2;
+                        state.SyncedIntegrityPercent = hull;
+
+                        bool batteryLow = state.FailsafeBatteryEnabled && pwr <= state.FailsafeBatteryPercent;
+                        bool hydrogenLow = state.FailsafeHydrogenEnabled && h2 >= 0f && h2 <= state.FailsafeHydrogenPercent;
+                        bool hullLow = state.FailsafeHullEnabled && hull <= state.FailsafeHullPercent;
+
+                        if (batteryLow || hydrogenLow || hullLow)
+                        {
+                            TriggerAutoReturnHome(droneGrid, state);
+                        }
+                    }
                 }
 
                 if (state.IsInCombatOverride)
@@ -979,8 +1032,8 @@ namespace MadMod
                     case DroneOrderType.FollowLeader:
                         if (state.LeaderGridId != 0)
                             UpdateFollowLeaderPhysics(droneGrid, state);
+                        state.FailsafeTriggered = false;
                         break;
-                    case DroneOrderType.Coast:
                     case DroneOrderType.ReturnHome:
                         Vector3D resolvedHome;
                         long resolvedRootId;
@@ -989,10 +1042,12 @@ namespace MadMod
                         break;
                     case DroneOrderType.Patrol:
                         UpdatePatrolPhysics(droneGrid, state);
+                        state.FailsafeTriggered = false;
                         break;
                     case DroneOrderType.MoveToDestination:
                         if (state.HasTargetDestination)
                             UpdateMoveToDestinationPhysics(droneGrid, state);
+                        state.FailsafeTriggered = false;
                         break;
                 }
             }
@@ -1006,6 +1061,38 @@ namespace MadMod
             }
         }
 
+        private void TriggerAutoReturnHome(IMyCubeGrid droneGrid, DroneState state)
+        {
+            if (droneGrid == null || state == null)
+                return;
+
+            Vector3D resolvedHome;
+            long resolvedRootId;
+            if (!TryResolveRootHome(state, out resolvedHome, out resolvedRootId))
+                return;
+
+            /*if (!TryResolveRootHome(state, out resolvedHome, out resolvedRootId))
+            {
+                MyAPIGateway.Utilities.ShowMessage("DEBUG MadMod", $"{droneGrid.DisplayName}: Failsafe skipped (no Home set)");
+                return;
+            }
+            MyAPIGateway.Utilities.ShowMessage("DEBUG MadMod", $"{droneGrid.DisplayName}: Auto-Return Home triggered!");*/
+
+            state.FailsafeTriggered = true;
+            state.IsInCombatOverride = false;
+            state.PropulsionEnabled = true;
+
+            var moveBlock = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
+            if (moveBlock != null && moveBlock.Enabled)
+                moveBlock.Enabled = false;
+
+            SetGridDampeners(droneGrid, true);
+            state.CurrentOrder = DroneOrderType.ReturnHome;
+
+            SaveDroneStatesToWorldStorage();
+            BroadcastFleetSyncToAllClients();
+            OnFleetStateUpdated?.Invoke();
+        }
 
         private bool IsGridControlledByPlayer(IMyCubeGrid grid)
         {
@@ -2317,6 +2404,95 @@ namespace MadMod
                 if (pwr < lowestPowerPct) lowestPowerPct = pwr;
                 if (hull < lowestHullPct) lowestHullPct = hull;
             }
+        }
+
+        public bool TryApplyFailsafeChatCommand(IMyCubeGrid commandGrid, string targetShipName, int ruleIndex, bool toggleOnly, bool explicitEnable, float value, out string feedback)
+        {
+            feedback = null;
+            if (commandGrid == null || GridCommsSession.Instance == null)
+                return false;
+
+            IMyCubeGrid targetGrid = commandGrid;
+            if (!string.IsNullOrWhiteSpace(targetShipName))
+            {
+                targetGrid = null;
+                foreach (var id in _droneStates.Keys)
+                {
+                    IMyEntity ent;
+                    if (MyAPIGateway.Entities.TryGetEntityById(id, out ent) && !ent.MarkedForClose)
+                    {
+                        var g = ent as IMyCubeGrid;
+                        if (g != null && g.DisplayName != null && g.DisplayName.IndexOf(targetShipName.Trim('"'), StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            targetGrid = g;
+                            break;
+                        }
+                    }
+                }
+                if (targetGrid == null)
+                {
+                    feedback = $"No fleet ship found matching '{targetShipName}'.";
+                    return false;
+                }
+            }
+
+            DroneState st;
+            _droneStates.TryGetValue(targetGrid.EntityId, out st);
+
+            // If user typed explicit "on" or "off", only toggle when current state differs
+            if (toggleOnly && st != null)
+            {
+                bool cur = ruleIndex == 1 ? st.FailsafeBatteryEnabled
+                         : ruleIndex == 2 ? st.FailsafeHydrogenEnabled
+                         : ruleIndex == 3 ? st.FailsafeHullEnabled
+                         : st.FailsafeNoCommEnabled;
+                if (cur == explicitEnable)
+                {
+                    string ruleName = ruleIndex == 1 ? "Battery" : ruleIndex == 2 ? "Hydrogen" : ruleIndex == 3 ? "Hull" : "No-Comm";
+                    feedback = $"{targetGrid.DisplayName}: {ruleName} failsafe is already {(cur ? "ON" : "OFF")}.";
+                    return true;
+                }
+            }
+
+            var payload = new DroneCommandPayload
+            {
+                Order = DroneOrderType.SetFailsafePolicy,
+                TargetDroneGridId = targetGrid.EntityId,
+                LeaderGridId = commandGrid.EntityId,
+                FailsafeRuleIndex = ruleIndex,
+                FailsafeToggleOnly = toggleOnly,
+                FailsafeValue = value
+            };
+
+            if (MyAPIGateway.Session.IsServer && targetGrid.EntityId == commandGrid.EntityId)
+            {
+                ExecuteDroneOrder(commandGrid, payload);
+            }
+            else
+            {
+                var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(commandGrid);
+                var antennas = new List<IMyRadioAntenna>();
+                gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
+                if (antennas.Count == 0)
+                {
+                    feedback = "No broadcasting antenna on current ship.";
+                    return false;
+                }
+                var wrapper = new CommsNetPacket
+                {
+                    Channel = DroneCommandChannel,
+                    StringPayload = "SetFailsafePolicy",
+                    BinaryPayload = MyAPIGateway.Utilities.SerializeToBinary(payload)
+                };
+                GridCommsSession.Instance.TrySendMessage(antennas[0], DroneCommandChannel, wrapper);
+            }
+
+            string label = ruleIndex == 1 ? "Battery" : ruleIndex == 2 ? "Hydrogen" : ruleIndex == 3 ? "Hull" : "No-Comm";
+            string unit = ruleIndex == 4 ? "s" : "%";
+            feedback = toggleOnly
+                ? $"{targetGrid.DisplayName}: {label} failsafe {(explicitEnable ? "ENABLED" : "DISABLED")}."
+                : $"{targetGrid.DisplayName}: {label} failsafe set to {value:F0}{unit}.";
+            return true;
         }
     }
 }
