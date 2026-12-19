@@ -370,6 +370,7 @@ namespace MadMod
                     SendFleetDestinationOrder(grid, DroneOrderType.ClearDestination, Vector3D.Zero, 0);
                     break;
                 case NavCommandType.SetMyDestinCoords:
+                    state.IsCruiseAligning = false;
                     state.HasMyDestination = true;
                     state.MyDestination = cmd.TargetCoords;
                     state.MyDestinationLabel = string.IsNullOrWhiteSpace(cmd.TargetLabel)
@@ -493,6 +494,7 @@ namespace MadMod
                 case NavCommandType.SetMyDestinFromScan:
                     if (state.LastScan != null && state.LastScan.HasData && (state.LastScan.HitPosition != Vector3D.Zero || state.LastScan.Position != Vector3D.Zero))
                     {
+                        state.IsCruiseAligning = false;
                         state.HasMyDestination = true;
                         state.MyDestination = state.LastScan.HitPosition != Vector3D.Zero ? state.LastScan.HitPosition : state.LastScan.Position;
                         state.MyDestinationLabel = state.LastScan.EntityName;
@@ -716,8 +718,8 @@ namespace MadMod
             double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
             Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
             Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invShipRot);
-            double kp = 0.65;
-            double kd = 0.85;
+            double kp = 0.75;
+            double kd = 1.35;
             double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
             double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
             double cmdRoll = -localAngVel.Z * kd;
@@ -954,6 +956,7 @@ namespace MadMod
                     double fwdSpd = Vector3D.Dot(vel, cruiseDir);
                     double latSpd = (vel - (cruiseDir * fwdSpd)).Length();
                     bool burnDone = (fwdSpd >= spdLimit - 1.0) && (latSpd <= 0.75);
+                    state.CruiseAlignTicks++;
 
                     if (burnDone)
                     {
@@ -982,8 +985,9 @@ namespace MadMod
 
         private void UpdateSelfShipSingleAxisStop(IMyCubeGrid grid, GridNavState state)
         {
-            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
-            if (vel.LengthSquared() <= 0.12)
+            double speedSq = grid.Physics.LinearVelocity.LengthSquared();
+
+            if (speedSq <= 0.0225)
             {
                 state.IsSelfStopping = false;
                 state.CachedAvoidanceDir = Vector3D.Zero;
@@ -992,8 +996,10 @@ namespace MadMod
                 BroadcastNavSync();
                 return;
             }
+
             ExecuteSingleAxisBurnAndCoast(grid, Vector3D.Zero, GetSelfMaxSpeed(grid), Vector3D.Zero);
         }
+
         private void ReleaseSelfGyros(IMyCubeGrid grid)
         {
             var gyros = new List<IMyGyro>();
@@ -1007,62 +1013,6 @@ namespace MadMod
             }
         }
 
-        private void ExecuteSingleAxisBurnAndCoast(IMyCubeGrid grid, Vector3D desiredVel, double maxSpeed, Vector3D coastLookDir)
-        {
-            SetSelfDampeners(grid, false);
-            Vector3D localAxis; float maxNewtons;
-            var thrusters = GetSelfDominantAxisThrusters(grid, out localAxis, out maxNewtons);
-            if (thrusters.Count == 0 || maxNewtons <= 0f) return;
-
-            Vector3D thrustDir = Vector3D.Normalize(Vector3D.TransformNormal(localAxis, grid.WorldMatrix.GetOrientation()));
-            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
-            Vector3D gravity = (Vector3D)grid.Physics.Gravity;
-            double maxAccel = Math.Max(0.5, (maxNewtons / grid.Physics.Mass) - gravity.Length());
-
-            Vector3D velErr = desiredVel - vel;
-            bool inZeroG = gravity.LengthSquared() < 0.01;
-            double desiredSpd = desiredVel.Length();
-            bool atCruise = false;
-            if (desiredSpd > 1.0 && inZeroG)
-            {
-                Vector3D desiredDir = desiredVel / desiredSpd;
-                double forwardSpd = Vector3D.Dot(vel, desiredDir);
-                double lateralSpd = (vel - (desiredDir * forwardSpd)).Length();
-                atCruise = (forwardSpd >= desiredSpd - 1.0) && (lateralSpd <= 0.75);
-            }
-            bool atStop = desiredSpd <= 0.01 && vel.Length() <= 0.35 && inZeroG;
-
-            if (atCruise || atStop)
-            {
-                SetSelfPrimaryThrustOverride(grid, thrusters, 0f);
-                if (atCruise && coastLookDir.LengthSquared() > 1.0)
-                {
-                    Vector3D fwd = GetSelfReferenceMatrix(grid).Forward;
-                    if (Vector3D.Dot(fwd, Vector3D.Normalize(coastLookDir)) < 0.995)
-                    {
-                        AlignSelfNoseToDirection(grid, coastLookDir);
-                        return;
-                    }
-                }
-                ReleaseSelfGyros(grid);
-                return;
-            }
-
-            Vector3D burnVec = velErr - gravity;
-            Vector3D burnDir = burnVec.LengthSquared() > 1e-4 ? Vector3D.Normalize(burnVec) : thrustDir;
-            double alignDot = Vector3D.Dot(thrustDir, burnDir);
-
-            Vector3D cockpitFwd = GetSelfReferenceMatrix(grid).Forward;
-            if (Vector3D.Dot(thrustDir, cockpitFwd) > 0.9)
-                AlignSelfNoseToDirection(grid, burnDir);
-            else
-                AlignSelfThrustAxisToDirection(grid, thrustDir, burnDir);
-
-            float throttle = alignDot > 0.985
-                ? MathHelper.Clamp((float)(burnVec.Length() / maxAccel), 0.15f, 1.0f)
-                : 0f;
-            SetSelfPrimaryThrustOverride(grid, thrusters, throttle);
-        }
 
         private double GetSelfMaxSpeed(IMyCubeGrid grid)
         {
@@ -1073,17 +1023,45 @@ namespace MadMod
 
         private void UpdateSelfShipSingleAxisAutopilot(IMyCubeGrid grid, GridNavState state)
         {
-            Vector3D targetVel, targetCenter = ResolveLiveDestination(state, out targetVel);
-            bool isOverridden;
-            double safeDist = Math.Max(5.0, grid.WorldVolume.Radius) + GetTrackedEntityRadius(state) + Math.Max(25.0, GetEffectiveStandoffForGrid(grid.EntityId, out isOverridden));
-            Vector3D pos = grid.GetPosition(), fromTgt = pos - targetCenter;
-            double effectiveStandoff = (state.TrackedEntityId == 0) ? 10.0 : safeDist;
-            Vector3D anchor = fromTgt.Length() > effectiveStandoff
-                ? targetCenter + (Vector3D.Normalize(fromTgt) * effectiveStandoff)
-                : targetCenter;
-            Vector3D relVel = (Vector3D)grid.Physics.LinearVelocity - targetVel;
+            if (grid.Physics != null)
+            {
+                if (!grid.Physics.IsActive)
+                    grid.Physics.Activate();
+                if (grid.Physics.LinearVelocity.LengthSquared() < 0.001 && grid.Physics.AngularVelocity.LengthSquared() < 0.001)
+                    grid.Physics.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE, grid.WorldMatrix.Forward * 1.0, null, null);
+            }
 
-            if (state.TrackedEntityId == 0 && Vector3D.DistanceSquared(pos, anchor) <= 36.0 && relVel.LengthSquared() <= 2.25)
+            Vector3D tgtVel, tgtPos = ResolveLiveDestination(state, out tgtVel);
+            bool hasOverride;
+            double standoff = Math.Max(5.0, grid.WorldVolume.Radius) + GetTrackedEntityRadius(state) + Math.Max(25.0, GetEffectiveStandoffForGrid(grid.EntityId, out hasOverride));
+            Vector3D pos = grid.GetPosition(), offset = pos - tgtPos;
+            bool isScanPoint = (state.TrackedEntityId == 0 && state.LastScan != null && state.LastScan.HasData
+                && Vector3D.DistanceSquared(state.MyDestination, state.LastScan.HitPosition) < 25.0);
+            double clearDist = (state.TrackedEntityId == 0 && !isScanPoint)
+                ? Math.Max(15.0, GetEffectiveStandoffForGrid(grid.EntityId, out hasOverride))
+                : standoff;
+
+            Vector3D awayDir = offset.LengthSquared() > 0.01
+                ? Vector3D.Normalize(offset)
+                : -Vector3D.Normalize(GetSelfReferenceMatrix(grid).Forward);
+            Vector3D stopPoint = tgtPos + (awayDir * clearDist);
+
+            Vector3D curVel = (Vector3D)grid.Physics.LinearVelocity;
+            Vector3D relVel = curVel - tgtVel;
+
+            if (state.IsCruiseAligning)
+            {
+                state.IsCruiseAligning = false;
+                BroadcastNavSync();
+            }
+
+            Vector3D toStop = stopPoint - pos;
+            double remDist = toStop.Length();
+            Vector3D stopDir = remDist > 0.01 ? (toStop / remDist) : Vector3D.Normalize(grid.WorldMatrix.Forward);
+
+            // Static target arrival: once stopped within 150m of stopPoint (or 250m for irregular asteroid scans), disengage cleanly—never creep into terrain!
+            double arrivalRadius = isScanPoint ? 250.0 : 150.0;
+            if (state.TrackedEntityId == 0 && remDist <= arrivalRadius && relVel.LengthSquared() <= 0.25)
             {
                 state.IsSelfMoving = false;
                 state.CachedAvoidanceDir = Vector3D.Zero;
@@ -1093,26 +1071,126 @@ namespace MadMod
                 return;
             }
 
-            Vector3D localAxis; float maxNewtons;
-            GetSelfDominantAxisThrusters(grid, out localAxis, out maxNewtons);
-            double maxAccel = Math.Max(0.5, (maxNewtons / grid.Physics.Mass) - ((Vector3D)grid.Physics.Gravity).Length());
-            double maxSpeed = GetSelfMaxSpeed(grid);
-            Vector3D navTarget = GetSelfNavigationTarget(grid, state, anchor);
-            Vector3D toNav = navTarget - pos;
-            double dist = toNav.Length();
-            Vector3D dirToNav = dist > 0.01 ? (toNav / dist) : Vector3D.Normalize(grid.WorldMatrix.Forward);
+            Vector3D axis; float newtons;
+            GetSelfDominantAxisThrusters(grid, out axis, out newtons);
+            double accel = Math.Max(0.5, (newtons / grid.Physics.Mass) - ((Vector3D)grid.Physics.Gravity).Length());
+            double capSpeed = GetSelfMaxSpeed(grid);
 
-            double closing = Math.Max(0.0, Vector3D.Dot(relVel, dirToNav));
-            double stopDist = ((closing * closing) / (2.0 * maxAccel)) * 1.35;
-            double spd = (navTarget == anchor && (dist <= stopDist || dist <= 4.0))
-                ? Math.Min(maxSpeed, Math.Sqrt(2.0 * (maxAccel / 1.35) * Math.Max(1.0, dist)))
-                : maxSpeed;
+            double approachSpd = Math.Max(0.0, Vector3D.Dot(relVel, stopDir));
+            double turnLead = (approachSpd * 24.0) + 150.0;
+            double brakeDist = ((approachSpd * approachSpd) / (2.0 * accel)) * 1.80 + turnLead;
 
-            Vector3D desiredVel = targetVel + (dirToNav * spd);
-            if (desiredVel.LengthSquared() > maxSpeed * maxSpeed)
-                desiredVel = Vector3D.Normalize(desiredVel) * maxSpeed;
+            Vector3D navPt = (remDist > brakeDist)
+                ? GetSelfNavigationTarget(grid, state, stopPoint)
+                : stopPoint;
+            if (remDist <= brakeDist)
+                state.CachedAvoidanceDir = Vector3D.Zero;
 
-            ExecuteSingleAxisBurnAndCoast(grid, desiredVel, maxSpeed, Vector3D.Normalize(targetCenter - pos));
+            Vector3D toNav = navPt - pos;
+            double navDist = toNav.Length();
+            Vector3D navDir = navDist > 0.01 ? (toNav / navDist) : stopDir;
+            bool dodging = (navPt != stopPoint);
+            bool braking = (remDist <= brakeDist) || (remDist <= arrivalRadius);
+
+            // Coasting deadband: once up to speed within 3° (Dot >= 0.9985) of stopDir, release overrides & glide silently
+            if (!dodging && !braking && remDist > brakeDist + 80.0)
+            {
+                double relSpeed = relVel.Length();
+                if (relSpeed >= capSpeed - 1.5)
+                {
+                    double courseDot = Vector3D.Dot(relVel / relSpeed, stopDir);
+                    if (courseDot >= 0.9985)
+                    {
+                        Vector3D cAxis; float cNewtons;
+                        var idleThrusters = GetSelfDominantAxisThrusters(grid, out cAxis, out cNewtons);
+                        SetSelfPrimaryThrustOverride(grid, idleThrusters, 0f);
+                        ReleaseSelfGyros(grid);
+                        return;
+                    }
+                }
+            }
+
+            Vector3D goalVel;
+            if (braking)
+            {
+                // Stay locked retrograde until completely stopped (relVel <= 0.5 m/s triggers arrival above)
+                goalVel = tgtVel;
+            }
+            else if (dodging)
+            {
+                goalVel = tgtVel + (navDir * Math.Min(capSpeed, 25.0));
+            }
+            else
+            {
+                goalVel = tgtVel + (navDir * capSpeed);
+            }
+
+            if (goalVel.LengthSquared() > capSpeed * capSpeed)
+                goalVel = Vector3D.Normalize(goalVel) * capSpeed;
+
+            Vector3D lookVec = (tgtPos - pos).LengthSquared() > 1.0 ? (tgtPos - pos) : navDir * 100.0;
+            ExecuteSingleAxisBurnAndCoast(grid, goalVel, capSpeed, lookVec);
+        }
+
+        private void ExecuteSingleAxisBurnAndCoast(IMyCubeGrid grid, Vector3D goalVel, double capSpeed, Vector3D lookDir)
+        {
+            SetSelfDampeners(grid, false);
+            Vector3D axis; float newtons;
+            var thrusters = GetSelfDominantAxisThrusters(grid, out axis, out newtons);
+            if (thrusters.Count == 0 || newtons <= 0f) return;
+
+            Vector3D thrustDir = Vector3D.Normalize(Vector3D.TransformNormal(axis, grid.WorldMatrix.GetOrientation()));
+            Vector3D curVel = (Vector3D)grid.Physics.LinearVelocity;
+            Vector3D grav = (Vector3D)grid.Physics.Gravity;
+            double accel = Math.Max(0.5, (newtons / grid.Physics.Mass) - grav.Length());
+
+            Vector3D errVel = goalVel - curVel;
+            bool zeroG = grav.LengthSquared() < 0.01;
+            double goalSpd = goalVel.Length();
+            bool coasting = false;
+            if (goalSpd > 1.0 && zeroG)
+            {
+                Vector3D goalDir = goalVel / goalSpd;
+                double fwdSpd = Vector3D.Dot(curVel, goalDir);
+                double sideSpd = (curVel - (goalDir * fwdSpd)).Length();
+                coasting = (fwdSpd >= goalSpd - 1.5) && (sideSpd <= 2.5);
+            }
+            bool stopped = goalSpd <= 0.01 && curVel.LengthSquared() <= 0.04 && zeroG;
+
+            if (coasting || stopped)
+            {
+                SetSelfPrimaryThrustOverride(grid, thrusters, 0f);
+                ReleaseSelfGyros(grid);
+                return;
+            }
+
+            // During retrograde braking (goalSpd <= 0.01), ignore tiny lateral drift (< 2.5 m/s) so ship never flips 90° mid-brake
+            if (goalSpd <= 0.01 && zeroG && curVel.LengthSquared() > 4.0)
+            {
+                Vector3D velDir = Vector3D.Normalize(curVel);
+                double alongVel = Vector3D.Dot(errVel, velDir);
+                Vector3D sideErr = errVel - (velDir * alongVel);
+                if (sideErr.LengthSquared() < 6.25)
+                    errVel = velDir * alongVel;
+            }
+
+            Vector3D burnVec = errVel - grav;
+            Vector3D burnDir = burnVec.LengthSquared() > 1e-4 ? Vector3D.Normalize(burnVec) : thrustDir;
+            double alignDot = Vector3D.Dot(thrustDir, burnDir);
+
+            Vector3D noseFwd = GetSelfReferenceMatrix(grid).Forward;
+            if (Vector3D.Dot(thrustDir, noseFwd) > 0.9)
+                AlignSelfNoseToDirection(grid, burnDir);
+            else
+                AlignSelfThrustAxisToDirection(grid, thrustDir, burnDir);
+
+            // Require tight 3.5° alignment (0.998) before firing main engines so initial burn doesn't push off-course while turning
+            double requiredAlignDot = (goalSpd <= 0.01) ? 0.985 : 0.998;
+            float throttle = alignDot > requiredAlignDot
+                ? MathHelper.Clamp((float)(burnVec.Length() / accel), 0.15f, 1.0f)
+                : 0f;
+
+            SetSelfPrimaryThrustOverride(grid, thrusters, throttle);
         }
 
         private List<IMyThrust> GetSelfDominantAxisThrusters(IMyCubeGrid grid, out Vector3D bestLocalAccelDir, out float bestAxisThrust)
@@ -1211,8 +1289,8 @@ namespace MadMod
             double yawErr = Math.Atan2(-localTarget.X, -localTarget.Z);
             Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
             Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invRefRot);
-            double kp = 0.65;
-            double kd = 0.85;
+            double kp = 0.75;
+            double kd = 1.35;
             double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
             double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
             double cmdRoll = -localAngVel.Z * kd;
@@ -1240,114 +1318,6 @@ namespace MadMod
                     ctrls[i].DampenersOverride = enabled;
             }
         }
-        //JAB DEBUG
-        /*private Vector3D GetSelfNavigationTarget(IMyCubeGrid grid, GridNavState state, Vector3D originalTargetPos)
-        {
-            if (grid?.Physics == null)
-                return originalTargetPos;
-            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
-            double speed = vel.Length();
-            if (speed < 2.5)
-            {
-                state.CachedAvoidanceDir = Vector3D.Zero;
-                return originalTargetPos;
-            }
-            var settings = GridCommsNetworkManager.Settings;
-            double clearance = (settings != null && settings.ObstacleClearanceMeters >= 10.0)
-            ? settings.ObstacleClearanceMeters
-            : 160.0;
-            bool isScanTick = ((_tickCounter + (int)(Math.Abs(grid.EntityId) % 10)) % 10) == 0;
-            if (isScanTick)
-            {
-                Vector3D avoidDir = ComputeSelfObstacleAvoidanceDirection(grid, vel, speed, clearance, state.TrackedEntityId);
-                if (avoidDir != Vector3D.Zero)
-                {
-                    state.CachedAvoidanceDir = avoidDir;
-                    state.AvoidanceExpireTick = _tickCounter + 90;
-                }
-                else if (_tickCounter >= state.AvoidanceExpireTick)
-                {
-                    state.CachedAvoidanceDir = Vector3D.Zero;
-                }
-            }
-            if (state.CachedAvoidanceDir != Vector3D.Zero)
-            {
-                double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
-                return grid.GetPosition() + (state.CachedAvoidanceDir * (shipRadius + clearance));
-            }
-            return originalTargetPos;
-        }
-        private Vector3D ComputeSelfObstacleAvoidanceDirection(IMyCubeGrid grid, Vector3D vel, double speed, double clearance)
-        {
-            var settings = GridCommsNetworkManager.Settings;
-            double lookAheadSec = (settings != null && settings.ObstacleLookAheadSeconds >= 1.0)
-            ? settings.ObstacleLookAheadSeconds
-            : 8.0;
-            bool avoidGrids = settings != null && settings.AvoidFriendlyGrids;
-            double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
-            double lookAhead = MathHelper.Clamp(speed * lookAheadSec, shipRadius + clearance + 120.0, 900.0);
-            Vector3D fwdDir = vel / speed;
-            Vector3D upDir = grid.WorldMatrix.Up;
-            Vector3D rightDir = Vector3D.Cross(fwdDir, upDir);
-            if (rightDir.LengthSquared() < 0.01)
-                rightDir = grid.WorldMatrix.Right;
-            else
-                rightDir = Vector3D.Normalize(rightDir);
-            Vector3D[] rayDirs = new Vector3D[]
-            {
-fwdDir,
-Vector3D.Normalize(fwdDir + rightDir * 0.35),
-Vector3D.Normalize(fwdDir - rightDir * 0.35),
-Vector3D.Normalize(fwdDir + upDir * 0.35),
-Vector3D.Normalize(fwdDir - upDir * 0.35)
-            };
-            double closestDistSq = double.MaxValue;
-            IHitInfo closestHit = null;
-            foreach (var dir in rayDirs)
-            {
-                Vector3D start = grid.GetPosition() + (dir * (shipRadius + 3.0));
-                Vector3D end = start + (dir * lookAhead);
-                IHitInfo hit;
-                if (!MyAPIGateway.Physics.CastRay(start, end, out hit) || hit.HitEntity == null)
-                    continue;
-                bool isAsteroid = hit.HitEntity is IMyVoxelBase;
-                bool isGridObstacle = false;
-                if (!isAsteroid && avoidGrids)
-                {
-                    var hitGrid = hit.HitEntity.GetTopMostParent() as IMyCubeGrid;
-                    if (hitGrid != null && !hitGrid.MarkedForClose && !hitGrid.IsSameConstructAs(grid)
-                        && (ignoreEntityId == 0 || hitGrid.EntityId != ignoreEntityId))
-                    {
-                        var hitDroneState = DroneFleetController.Instance?.GetDroneState(hitGrid.EntityId);
-                        if (hitDroneState == null || hitDroneState.LeaderGridId != grid.EntityId)
-                        {
-                            isGridObstacle = true;
-                        }
-                    }
-
-                }
-                if (isAsteroid || isGridObstacle)
-                {
-                    double dSq = Vector3D.DistanceSquared(start, hit.Position);
-                    if (dSq < closestDistSq)
-                    {
-                        closestDistSq = dSq;
-                        closestHit = hit;
-                    }
-                }
-            }
-            if (closestHit == null)
-                return Vector3D.Zero;
-            Vector3D normal = closestHit.Normal;
-            if (normal.LengthSquared() < 0.01)
-                normal = upDir;
-            Vector3D lateralNormal = normal - (fwdDir * Vector3D.Dot(normal, fwdDir));
-            if (lateralNormal.LengthSquared() < 0.04)
-                lateralNormal = Vector3D.Normalize(upDir * 0.8 + rightDir * 0.6);
-            else
-                lateralNormal = Vector3D.Normalize(lateralNormal);
-            return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
-        }*/
 
         private Vector3D GetSelfNavigationTarget(IMyCubeGrid grid, GridNavState state, Vector3D originalTargetPos)
         {
@@ -1370,11 +1340,13 @@ Vector3D.Normalize(fwdDir - upDir * 0.35)
             bool isScanTick = ((_tickCounter + (int)(Math.Abs(grid.EntityId) % 10)) % 10) == 0;
             if (isScanTick)
             {
-                Vector3D avoidDir = ComputeSelfObstacleAvoidanceDirection(grid, vel, speed, clearance, state.TrackedEntityId);
+                double maxObstacleDist = Vector3D.Distance(grid.GetPosition(), originalTargetPos) + 10.0;
+                Vector3D avoidDir = ComputeSelfObstacleAvoidanceDirection(grid, vel, speed, clearance, state.TrackedEntityId, state.FlightMode == SelfFlightMode.SingleAxis);
                 if (avoidDir != Vector3D.Zero)
                 {
                     state.CachedAvoidanceDir = avoidDir;
-                    state.AvoidanceExpireTick = _tickCounter + 90;
+                    // Hold avoidance vector for 4 seconds (240 ticks) so Single-Axis ships have time to flip and burn clear
+                    state.AvoidanceExpireTick = _tickCounter + 240;
                 }
                 else if (_tickCounter >= state.AvoidanceExpireTick)
                 {
@@ -1391,7 +1363,7 @@ Vector3D.Normalize(fwdDir - upDir * 0.35)
             return originalTargetPos;
         }
 
-        private Vector3D ComputeSelfObstacleAvoidanceDirection(IMyCubeGrid grid, Vector3D vel, double speed, double clearance, long ignoreEntityId = 0)
+        private Vector3D ComputeSelfObstacleAvoidanceDirection(IMyCubeGrid grid, Vector3D vel, double speed, double clearance, long ignoreEntityId = 0, bool isSingleAxis = false)
         {
             var settings = GridCommsNetworkManager.Settings;
             double lookAheadSec = (settings != null && settings.ObstacleLookAheadSeconds >= 1.0)
@@ -1400,7 +1372,22 @@ Vector3D.Normalize(fwdDir - upDir * 0.35)
             bool avoidGrids = settings != null && settings.AvoidFriendlyGrids;
 
             double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
-            double lookAhead = MathHelper.Clamp(speed * lookAheadSec, shipRadius + clearance + 120.0, 900.0);
+
+            // Compute actual dominant-axis acceleration so stopping distance scales with ship mass & thrust
+            double maxAccel = 5.0;
+            if (grid.Physics != null && grid.Physics.Mass > 0f)
+            {
+                Vector3D domThrustAxis;
+                float totalNewtons;
+                GetSelfDominantAxisThrusters(grid, out domThrustAxis, out totalNewtons);
+                if (totalNewtons > 1.0f)
+                    maxAccel = Math.Max(1.0, totalNewtons / grid.Physics.Mass);
+            }
+            // Stopping distance + reaction buffer (Single-Axis needs extra time to rotate 90-180 deg before burning)
+            double flipBufferSec = isSingleAxis ? 4.5 : 1.5;
+            double stoppingDist = ((speed * speed) / (2.0 * maxAccel)) + (speed * flipBufferSec);
+            double baseLookAhead = Math.Max(speed * lookAheadSec, stoppingDist);
+            double lookAhead = MathHelper.Clamp(baseLookAhead, shipRadius + clearance + 120.0, 1500.0);
 
             Vector3D fwdDir = vel / speed;
             Vector3D upDir = grid.WorldMatrix.Up;
@@ -1472,7 +1459,11 @@ Vector3D.Normalize(fwdDir - upDir * 0.35)
             else
                 lateralNormal = Vector3D.Normalize(lateralNormal);
 
+            if (isSingleAxis)
+                return Vector3D.Normalize(lateralNormal * 0.95 - fwdDir * 0.30);
+
             return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
+
         }
         private void ApplySelfLocalThrust(IMyCubeGrid grid, Vector3D localForce)
         {
