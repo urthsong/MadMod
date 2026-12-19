@@ -162,6 +162,8 @@ namespace MadMod
         public Vector3D CruiseDirection;
         public bool IsCruiseAligning;
         public int CruiseAlignTicks;
+        public bool IsAvoidingObstacle;
+        public bool IsRammingStrike;
     }
     public class PlayerShipStandoffEntry
     {

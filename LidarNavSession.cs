@@ -398,6 +398,8 @@ namespace MadMod
                     break;
                 case NavCommandType.ToggleSelfMove:
                     state.IsAligningToTarget = false;
+                    state.IsAvoidingObstacle = false;
+                    state.CachedAvoidanceDir = Vector3D.Zero;
                     if (state.IsSelfStopping)
                     {
                         state.IsSelfStopping = false;
@@ -453,6 +455,8 @@ namespace MadMod
                 case NavCommandType.ToggleFlightMode:
                     state.IsSelfStopping = false;
                     state.IsCruiseAligning = false;
+                    state.IsAvoidingObstacle = false;
+                    state.CachedAvoidanceDir = Vector3D.Zero;
                     ReleaseSelfShipOverrides(grid);
                     SetSelfDampeners(grid, true);
                     state.FlightMode = state.FlightMode == SelfFlightMode.Standard
@@ -502,6 +506,8 @@ namespace MadMod
                     }
                     break;
                 case NavCommandType.ChangeCruiseDirection:
+                    state.IsAvoidingObstacle = false;
+                    state.CachedAvoidanceDir = Vector3D.Zero;
                     if (state.FlightMode == SelfFlightMode.SingleAxis && !state.HasMyDestination)
                     {
                         state.CruiseDirection = heading;
@@ -918,6 +924,28 @@ namespace MadMod
             if (state.FlightMode == SelfFlightMode.SingleAxis)
             {
                 state.CruiseDirection = cruiseDir;
+                Vector3D probeTarget = grid.GetPosition() + (cruiseDir * 1000.0);
+                GetSelfNavigationTarget(grid, state, probeTarget);
+
+                if (state.CachedAvoidanceDir != Vector3D.Zero)
+                {
+                    if (!state.IsAvoidingObstacle)
+                    {
+                        state.IsAvoidingObstacle = true;
+                        state.IsCruiseAligning = false;
+                        BroadcastNavSync();
+                    }
+                    ExecuteSingleAxisBurnAndCoast(grid, state.CachedAvoidanceDir * spdLimit, spdLimit, Vector3D.Zero);
+                    return;
+                }
+                else if (state.IsAvoidingObstacle)
+                {
+                    state.IsAvoidingObstacle = false;
+                    state.IsCruiseAligning = true;
+                    state.CruiseAlignTicks = 0;
+                    BroadcastNavSync();
+                }
+
                 ExecuteSingleAxisBurnAndCoast(grid, cruiseDir * spdLimit, spdLimit, Vector3D.Zero);
 
                 if (state.IsCruiseAligning)
@@ -1212,7 +1240,8 @@ namespace MadMod
                     ctrls[i].DampenersOverride = enabled;
             }
         }
-        private Vector3D GetSelfNavigationTarget(IMyCubeGrid grid, GridNavState state, Vector3D originalTargetPos)
+        //JAB DEBUG
+        /*private Vector3D GetSelfNavigationTarget(IMyCubeGrid grid, GridNavState state, Vector3D originalTargetPos)
         {
             if (grid?.Physics == null)
                 return originalTargetPos;
@@ -1230,7 +1259,7 @@ namespace MadMod
             bool isScanTick = ((_tickCounter + (int)(Math.Abs(grid.EntityId) % 10)) % 10) == 0;
             if (isScanTick)
             {
-                Vector3D avoidDir = ComputeSelfObstacleAvoidanceDirection(grid, vel, speed, clearance);
+                Vector3D avoidDir = ComputeSelfObstacleAvoidanceDirection(grid, vel, speed, clearance, state.TrackedEntityId);
                 if (avoidDir != Vector3D.Zero)
                 {
                     state.CachedAvoidanceDir = avoidDir;
@@ -1286,7 +1315,8 @@ Vector3D.Normalize(fwdDir - upDir * 0.35)
                 if (!isAsteroid && avoidGrids)
                 {
                     var hitGrid = hit.HitEntity.GetTopMostParent() as IMyCubeGrid;
-                    if (hitGrid != null && !hitGrid.MarkedForClose && !hitGrid.IsSameConstructAs(grid))
+                    if (hitGrid != null && !hitGrid.MarkedForClose && !hitGrid.IsSameConstructAs(grid)
+                        && (ignoreEntityId == 0 || hitGrid.EntityId != ignoreEntityId))
                     {
                         var hitDroneState = DroneFleetController.Instance?.GetDroneState(hitGrid.EntityId);
                         if (hitDroneState == null || hitDroneState.LeaderGridId != grid.EntityId)
@@ -1294,6 +1324,7 @@ Vector3D.Normalize(fwdDir - upDir * 0.35)
                             isGridObstacle = true;
                         }
                     }
+
                 }
                 if (isAsteroid || isGridObstacle)
                 {
@@ -1315,6 +1346,132 @@ Vector3D.Normalize(fwdDir - upDir * 0.35)
                 lateralNormal = Vector3D.Normalize(upDir * 0.8 + rightDir * 0.6);
             else
                 lateralNormal = Vector3D.Normalize(lateralNormal);
+            return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
+        }*/
+
+        private Vector3D GetSelfNavigationTarget(IMyCubeGrid grid, GridNavState state, Vector3D originalTargetPos)
+        {
+            if (grid?.Physics == null || state.IsRammingStrike)
+                return originalTargetPos;
+
+            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
+            double speed = vel.Length();
+            if (speed < 2.5)
+            {
+                state.CachedAvoidanceDir = Vector3D.Zero;
+                return originalTargetPos;
+            }
+
+            var settings = GridCommsNetworkManager.Settings;
+            double clearance = (settings != null && settings.ObstacleClearanceMeters >= 10.0)
+                ? settings.ObstacleClearanceMeters
+                : 160.0;
+
+            bool isScanTick = ((_tickCounter + (int)(Math.Abs(grid.EntityId) % 10)) % 10) == 0;
+            if (isScanTick)
+            {
+                Vector3D avoidDir = ComputeSelfObstacleAvoidanceDirection(grid, vel, speed, clearance, state.TrackedEntityId);
+                if (avoidDir != Vector3D.Zero)
+                {
+                    state.CachedAvoidanceDir = avoidDir;
+                    state.AvoidanceExpireTick = _tickCounter + 90;
+                }
+                else if (_tickCounter >= state.AvoidanceExpireTick)
+                {
+                    state.CachedAvoidanceDir = Vector3D.Zero;
+                }
+            }
+
+            if (state.CachedAvoidanceDir != Vector3D.Zero)
+            {
+                double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
+                return grid.GetPosition() + (state.CachedAvoidanceDir * (shipRadius + clearance));
+            }
+
+            return originalTargetPos;
+        }
+
+        private Vector3D ComputeSelfObstacleAvoidanceDirection(IMyCubeGrid grid, Vector3D vel, double speed, double clearance, long ignoreEntityId = 0)
+        {
+            var settings = GridCommsNetworkManager.Settings;
+            double lookAheadSec = (settings != null && settings.ObstacleLookAheadSeconds >= 1.0)
+                ? settings.ObstacleLookAheadSeconds
+                : 8.0;
+            bool avoidGrids = settings != null && settings.AvoidFriendlyGrids;
+
+            double shipRadius = Math.Max(5.0, grid.WorldVolume.Radius);
+            double lookAhead = MathHelper.Clamp(speed * lookAheadSec, shipRadius + clearance + 120.0, 900.0);
+
+            Vector3D fwdDir = vel / speed;
+            Vector3D upDir = grid.WorldMatrix.Up;
+            Vector3D rightDir = Vector3D.Cross(fwdDir, upDir);
+            if (rightDir.LengthSquared() < 0.01)
+                rightDir = grid.WorldMatrix.Right;
+            else
+                rightDir = Vector3D.Normalize(rightDir);
+
+            Vector3D[] rayDirs = new Vector3D[]
+            {
+                fwdDir,
+                Vector3D.Normalize(fwdDir + rightDir * 0.35),
+                Vector3D.Normalize(fwdDir - rightDir * 0.35),
+                Vector3D.Normalize(fwdDir + upDir * 0.35),
+                Vector3D.Normalize(fwdDir - upDir * 0.35)
+            };
+
+            double closestDistSq = double.MaxValue;
+            IHitInfo closestHit = null;
+
+            foreach (var dir in rayDirs)
+            {
+                Vector3D start = grid.GetPosition() + (dir * (shipRadius + 3.0));
+                Vector3D end = start + (dir * lookAhead);
+
+                IHitInfo hit;
+                if (!MyAPIGateway.Physics.CastRay(start, end, out hit) || hit.HitEntity == null)
+                    continue;
+
+                bool isAsteroid = hit.HitEntity is IMyVoxelBase;
+                bool isGridObstacle = false;
+
+                if (!isAsteroid && avoidGrids)
+                {
+                    var hitGrid = hit.HitEntity.GetTopMostParent() as IMyCubeGrid;
+                    if (hitGrid != null && !hitGrid.MarkedForClose && !hitGrid.IsSameConstructAs(grid)
+                        && (ignoreEntityId == 0 || hitGrid.EntityId != ignoreEntityId))
+                    {
+                        var hitDroneState = DroneFleetController.Instance?.GetDroneState(hitGrid.EntityId);
+                        if (hitDroneState == null || hitDroneState.LeaderGridId != grid.EntityId)
+                        {
+                            isGridObstacle = true;
+                        }
+                    }
+                }
+
+                if (isAsteroid || isGridObstacle)
+                {
+                    double dSq = Vector3D.DistanceSquared(start, hit.Position);
+                    if (dSq < closestDistSq)
+                    {
+                        closestDistSq = dSq;
+                        closestHit = hit;
+                    }
+                }
+            }
+
+            if (closestHit == null)
+                return Vector3D.Zero;
+
+            Vector3D normal = closestHit.Normal;
+            if (normal.LengthSquared() < 0.01)
+                normal = upDir;
+
+            Vector3D lateralNormal = normal - (fwdDir * Vector3D.Dot(normal, fwdDir));
+            if (lateralNormal.LengthSquared() < 0.04)
+                lateralNormal = Vector3D.Normalize(upDir * 0.8 + rightDir * 0.6);
+            else
+                lateralNormal = Vector3D.Normalize(lateralNormal);
+
             return Vector3D.Normalize(lateralNormal * 0.85 + fwdDir * 0.35);
         }
         private void ApplySelfLocalThrust(IMyCubeGrid grid, Vector3D localForce)

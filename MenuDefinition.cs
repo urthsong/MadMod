@@ -48,8 +48,9 @@ namespace MadMod
             if (navState != null)
             {
                 string activeTag = navState.IsSelfStopping ? " [STOPPING]"
-    : (navState.IsCruiseAligning ? " [ALIGNING]"
-    : (navState.IsSelfMoving ? " [ACTIVE]" : ""));
+    : navState.IsCruiseAligning ? " [ALIGNING]"
+    : navState.IsAvoidingObstacle ? " [AVOIDING]"
+    : navState.IsSelfMoving ? " [ACTIVE]" : "";
                 moveLabel = navState.HasMyDestination
                     ? $"Move ({navState.MyDestination.X:F0}, {navState.MyDestination.Y:F0}, {navState.MyDestination.Z:F0}){activeTag}"
                     : $"Move (Forward){activeTag}";
