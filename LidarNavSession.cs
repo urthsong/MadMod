@@ -965,10 +965,11 @@ namespace MadMod
 
         private void UpdateSelfShipSingleAxisStop(IMyCubeGrid grid, GridNavState state)
         {
-            double speedSq = grid.Physics.LinearVelocity.LengthSquared();
+            Vector3D vel = (Vector3D)grid.Physics.LinearVelocity;
+            double speedSq = vel.LengthSquared();
 
-            //TrimResidualVelocityWithDampeners(grid, (Vector3D)grid.Physics.LinearVelocity);
-            if (speedSq <= 0.0225)
+            // 1. Complete stop reached (< 0.05 m/s across all axes): release overrides and finish
+            if (speedSq <= 0.0025)
             {
                 state.IsSelfStopping = false;
                 state.CachedAvoidanceDir = Vector3D.Zero;
@@ -978,6 +979,49 @@ namespace MadMod
                 return;
             }
 
+            // 2. Micro-drift phase (< 0.5 m/s): enable dampeners and align dominant thruster axis
+            //    against each remaining orthogonal component one by one so native dampeners zero them out
+            if (speedSq <= 0.25)
+            {
+                Vector3D localAxis; float maxNewtons;
+                var thrusters = GetSelfDominantAxisThrusters(grid, out localAxis, out maxNewtons);
+                SetSelfPrimaryThrustOverride(grid, thrusters, 0f);
+                SetSelfDampeners(grid, true);
+
+                // Decompose remaining velocity along grid basis vectors (Forward, Up, Left)
+                MatrixD wm = grid.WorldMatrix;
+                Vector3D[] basisAxes = new[] { wm.Forward, wm.Up, wm.Left };
+                Vector3D targetBrakeDir = Vector3D.Zero;
+                double largestComp = 0.03; // Ignore components already < 0.03 m/s
+
+                for (int i = 0; i < 3; i++)
+                {
+                    double comp = Vector3D.Dot(vel, basisAxes[i]);
+                    if (Math.Abs(comp) > largestComp)
+                    {
+                        largestComp = Math.Abs(comp);
+                        // Dominant thruster pushes along +thrustDir, so point +thrustDir opposite to +comp * basisAxes[i]
+                        targetBrakeDir = (comp > 0.0) ? -basisAxes[i] : basisAxes[i];
+                    }
+                }
+
+                if (targetBrakeDir.LengthSquared() > 0.5)
+                {
+                    Vector3D worldThrustDir = Vector3D.Normalize(Vector3D.TransformNormal(localAxis, wm.GetOrientation()));
+                    Vector3D noseFwd = GetSelfReferenceMatrix(grid).Forward;
+                    if (Vector3D.Dot(worldThrustDir, noseFwd) > 0.9)
+                        AlignSelfNoseToDirection(grid, targetBrakeDir);
+                    else
+                        AlignSelfThrustAxisToDirection(grid, worldThrustDir, targetBrakeDir);
+                }
+                else
+                {
+                    ReleaseSelfGyros(grid);
+                }
+                return;
+            }
+
+            // 3. High-speed braking phase (> 0.5 m/s): standard single-axis retrograde burn
             ExecuteSingleAxisBurnAndCoast(grid, Vector3D.Zero, GetSelfMaxSpeed(grid), Vector3D.Zero);
         }
 
@@ -1069,9 +1113,8 @@ namespace MadMod
             if (state.TrackedEntityId == 0 && remDist <= arrivalRadius && relVel.LengthSquared() <= 0.25)
             {
                 state.IsSelfMoving = false;
+                state.IsSelfStopping = true;
                 state.CachedAvoidanceDir = Vector3D.Zero;
-                ReleaseSelfShipOverrides(grid);
-                SetSelfDampeners(grid, true);
                 BroadcastNavSync();
                 return;
             }
