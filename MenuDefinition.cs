@@ -262,6 +262,9 @@ namespace MadMod
 
             // 1. Scan Action
             items.Add(new MenuItem("Scan", () => SendNavCmd(gridId, NavCommandType.ExecuteScan)));
+            // 1b. Lock / Unlock Target Action
+            string lockLabel = (navState != null && navState.IsTargetLocked) ? "UNLOCK TARGET" : "LOCK TARGET";
+            items.Add(new MenuItem(lockLabel, () => SendNavCmd(gridId, NavCommandType.ToggleTargetLock)));
 
             // 2. Live Raycast Readout (displayed directly when scan succeeds until Clear Scan Data)
             if (navState != null && navState.LastScan != null && navState.LastScan.HasData)
