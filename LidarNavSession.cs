@@ -396,6 +396,7 @@ namespace MadMod
                     state.LockedEntityId = 0;
                     state.LockLostTicks = 0;
                     state.IsStreamingDestinToDrones = false;
+                    state.IsRammingStrike = false;
 
                     if (state.IsSelfMoving)
                     {
@@ -428,6 +429,7 @@ namespace MadMod
                     }
                     else
                     {
+                        state.IsRammingStrike = false;
                         state.IsSelfMoving = false;
                         state.IsCruiseAligning = false;
                         state.CachedAvoidanceDir = Vector3D.Zero;
@@ -498,6 +500,7 @@ namespace MadMod
                             {
                                 state.IsStreamingDestinToDrones = true;
                                 state.LastDroneStreamTick = _tickCounter;
+                                state.ActiveDroneStreamOrder = DroneOrderType.MoveToDestination;
                             }
                             SendFleetDestinationOrder(grid, DroneOrderType.MoveToDestination, fleetTarget, fleetEntityId);
                         }
@@ -591,6 +594,32 @@ namespace MadMod
                         }
                     }
                     break;
+                case NavCommandType.ToggleSelfIntercept:
+                    if (state.IsRammingStrike)
+                    {
+                        state.IsRammingStrike = false;
+                        state.IsSelfMoving = false;
+                        state.IsCruiseAligning = false;
+                        state.CachedAvoidanceDir = Vector3D.Zero;
+                        ReleaseSelfShipOverrides(grid);
+                        SetSelfDampeners(grid, true);
+                    }
+                    else
+                    {
+                        if (!state.IsTargetLocked || state.LockedEntityId == 0)
+                        {
+                            SendChatToPlayer(senderSteamId, "Cannot Intercept: Lock a target in Lidar first.");
+                            return;
+                        }
+                        state.IsRammingStrike = true;
+                        state.IsSelfStopping = false;
+                        state.IsAligningToTarget = false;
+                        state.IsAvoidingObstacle = false;
+                        state.CachedAvoidanceDir = Vector3D.Zero;
+                        state.IsCruiseAligning = false;
+                        state.IsSelfMoving = true;
+                    }
+                    break;
             }
             BroadcastNavSync();
         }
@@ -602,6 +631,7 @@ namespace MadMod
             state.IsStreamingDestinToDrones = false;
             state.TrackedEntityId = 0;
             state.LastKnownTargetVelocity = Vector3D.Zero;
+            state.IsRammingStrike = false;
         }
 
         private void UpdateLockedTargetTracking(IMyCubeGrid grid, GridNavState state)
@@ -657,7 +687,7 @@ namespace MadMod
             if (state.IsStreamingDestinToDrones && (_tickCounter - state.LastDroneStreamTick) >= 30)
             {
                 state.LastDroneStreamTick = _tickCounter;
-                SendFleetDestinationOrder(grid, DroneOrderType.MoveToDestination, tgtPos, root.EntityId);
+                SendFleetDestinationOrder(grid, state.ActiveDroneStreamOrder, tgtPos, root.EntityId);
             }
         }
 
@@ -962,12 +992,13 @@ namespace MadMod
 
             Vector3D targetVel;
             Vector3D targetCenter = ResolveLiveDestination(state, out targetVel);
+            bool isIntercept = (state.IsRammingStrike && state.IsTargetLocked && state.TrackedEntityId != 0);
 
             bool isOverridden;
             double standoff = GetEffectiveStandoffForGrid(grid.EntityId, out isOverridden);
             double myRadius = Math.Max(5.0, grid.WorldVolume.Radius);
             double targetRadius = GetTrackedEntityRadius(state);
-            double safeStandoffDist = myRadius + targetRadius + Math.Max(25.0, standoff);
+            double safeStandoffDist = isIntercept ? 0.0 : (myRadius + targetRadius + Math.Max(25.0, standoff));
 
             Vector3D myPos = grid.GetPosition();
             Vector3D fromTarget = myPos - targetCenter;
@@ -976,15 +1007,14 @@ namespace MadMod
                 ? (fromTarget / centerDist)
                 : -Vector3D.Normalize(grid.WorldMatrix.Forward);
 
-            // Standoff anchor point outside both ships' bounding spheres
-            Vector3D standoffAnchor = targetCenter + (dirFromTarget * safeStandoffDist);
-
+            // Standoff anchor point outside both ships' bounding spheres (or target center when ramming)
+            Vector3D standoffAnchor = isIntercept ? targetCenter : (targetCenter + (dirFromTarget * safeStandoffDist));
             Vector3D currentVel = (Vector3D)grid.Physics.LinearVelocity;
             double relSpeedSq = (currentVel - targetVel).LengthSquared();
             double anchorDistSq = Vector3D.DistanceSquared(myPos, standoffAnchor);
 
             // Static target: stop and disengage once settled at standoffAnchor
-            if (state.TrackedEntityId == 0 && anchorDistSq <= 36.0 && relSpeedSq <= 2.25)
+            if (!isIntercept && state.TrackedEntityId == 0 && anchorDistSq <= 36.0 && relSpeedSq <= 2.25)
             {
                 state.IsSelfMoving = false;
                 state.CachedAvoidanceDir = Vector3D.Zero;
@@ -993,34 +1023,43 @@ namespace MadMod
                 return;
             }
 
-            double maxSpeed = 100.0;
-            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
-            if (gts != null)
-            {
-                var remotes = new List<IMyRemoteControl>();
-                gts.GetBlocksOfType(remotes, r => r.CubeGrid == grid && r.IsFunctional);
-                if (remotes.Count > 0 && remotes[0].SpeedLimit > 0f)
-                    maxSpeed = remotes[0].SpeedLimit;
-            }
+            double maxSpeed = GetSelfMaxSpeed(grid);
 
-            // Compute obstacle-free navigation waypoint toward standoffAnchor
+            // Compute obstacle-free navigation waypoint toward standoffAnchor (bypassed automatically when IsRammingStrike is true)
             Vector3D navTarget = GetSelfNavigationTarget(grid, state, standoffAnchor);
+
+            // Apply proportional lead prediction when intercepting a moving target
+            if (isIntercept && targetVel.LengthSquared() > 0.25 && centerDist > 1.0)
+            {
+                Vector3D toTargetDir = (targetCenter - myPos) / centerDist;
+                double closingRate = Math.Max(15.0, Vector3D.Dot(currentVel - targetVel, toTargetDir));
+                double tGo = MathHelper.Clamp(centerDist / closingRate, 0.0, 15.0);
+                navTarget = targetCenter + (targetVel * tGo);
+            }
 
             Vector3D posError = navTarget - myPos;
             double distance = posError.Length();
 
-            Vector3D desiredRelVel = Vector3D.Zero;
-            if (distance > 1.5)
+            Vector3D desiredVel;
+            if (isIntercept)
             {
-                double brakingSpeed = Math.Sqrt(2.0 * 4.5 * Math.Max(0.0, distance - 1.5));
-                double desiredRelSpeed = Math.Min(maxSpeed, brakingSpeed);
-                desiredRelVel = (posError / distance) * desiredRelSpeed;
+                desiredVel = distance > 0.1 ? (posError / distance) * maxSpeed : Vector3D.Zero;
             }
-
-            Vector3D desiredVel = targetVel + desiredRelVel;
-            if (desiredVel.LengthSquared() > maxSpeed * maxSpeed)
+            else
             {
-                desiredVel = Vector3D.Normalize(desiredVel) * maxSpeed;
+                Vector3D desiredRelVel = Vector3D.Zero;
+                if (distance > 1.5)
+                {
+                    double brakingSpeed = Math.Sqrt(2.0 * 4.5 * Math.Max(0.0, distance - 1.5));
+                    double desiredRelSpeed = Math.Min(maxSpeed, brakingSpeed);
+                    desiredRelVel = (posError / distance) * desiredRelSpeed;
+                }
+
+                desiredVel = targetVel + desiredRelVel;
+                if (desiredVel.LengthSquared() > maxSpeed * maxSpeed)
+                {
+                    desiredVel = Vector3D.Normalize(desiredVel) * maxSpeed;
+                }
             }
 
             Vector3D velError = desiredVel - currentVel;
@@ -1029,8 +1068,8 @@ namespace MadMod
 
             ApplySelfLocalThrust(grid, localForce);
 
-            // Always keep nose pointed at the tracked target center while pacing it
-            Vector3D lookDir = (navTarget == standoffAnchor) ? (targetCenter - myPos) : posError;
+            // Always keep nose pointed at the tracked target center while pacing or intercepting
+            Vector3D lookDir = (navTarget == standoffAnchor || isIntercept) ? (targetCenter - myPos) : posError;
             if (lookDir.LengthSquared() > 1.0)
                 AlignSelfNoseToDirection(grid, lookDir);
         }
@@ -1208,7 +1247,7 @@ namespace MadMod
             }
 
             Vector3D tgtVel, tgtPos = ResolveLiveDestination(state, out tgtVel);
-            bool isIntercept = (state.TrackedEntityId != 0);
+            bool isIntercept = (state.IsRammingStrike && state.IsTargetLocked && state.TrackedEntityId != 0);
 
             bool hasOverride;
             double standoff = Math.Max(5.0, grid.WorldVolume.Radius) + GetTrackedEntityRadius(state) + Math.Max(25.0, GetEffectiveStandoffForGrid(grid.EntityId, out hasOverride));

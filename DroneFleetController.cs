@@ -134,6 +134,7 @@ namespace MadMod
                 case DroneOrderType.ReturnHome: orderTag = "HOME"; break;
                 case DroneOrderType.Patrol: orderTag = "PATROL"; break;
                 case DroneOrderType.MoveToDestination: orderTag = "DEST"; break;
+                case DroneOrderType.InterceptTarget: orderTag = "INTRCPT"; break;
                 default:
                     if (state.LeaderGridId == 0)
                         return isSubLeader ? "[LEAD]" : "";
@@ -666,7 +667,34 @@ namespace MadMod
                     SetGridDampeners(droneGrid, true);
                     state.CurrentOrder = DroneOrderType.MoveToDestination;
                     break;
+                case DroneOrderType.InterceptTarget:
+                    {
+                        var leaderNav = LidarNavSession.Instance?.GetOrCreateNavState(cmd.LeaderGridId);
+                        if (leaderNav == null || !leaderNav.IsTargetLocked || leaderNav.LockedEntityId == 0)
+                            return;
 
+                        var lockedEnt = MyAPIGateway.Entities.GetEntityById(leaderNav.LockedEntityId);
+                        if (lockedEnt == null || lockedEnt.MarkedForClose)
+                            return;
+
+                        IMyEntity rootTarget = lockedEnt.GetTopMostParent() ?? lockedEnt;
+                        state.TargetEntityId = rootTarget.EntityId;
+                        state.TargetDestination = rootTarget.WorldVolume.Center;
+                        state.HasTargetDestination = true;
+                        state.IsInCombatOverride = false;
+                        state.PropulsionEnabled = true;
+
+                        if (moveBlock != null && moveBlock.Enabled)
+                            moveBlock.Enabled = false;
+
+                        SetGridDampeners(droneGrid, true);
+                        state.CurrentOrder = DroneOrderType.InterceptTarget;
+
+                        // Keep streaming live coordinates from leader while locked
+                        leaderNav.IsStreamingDestinToDrones = true;
+                        leaderNav.ActiveDroneStreamOrder = DroneOrderType.InterceptTarget;
+                    }
+                    break;
                 case DroneOrderType.ClearDestination:
                     state.HasTargetDestination = false;
                     state.TargetDestination = Vector3D.Zero;
@@ -1049,6 +1077,10 @@ namespace MadMod
                             UpdateMoveToDestinationPhysics(droneGrid, state);
                         state.FailsafeTriggered = false;
                         break;
+                    case DroneOrderType.InterceptTarget:
+                        UpdateInterceptTargetPhysics(droneGrid, state);
+                        state.FailsafeTriggered = false;
+                        break;
                 }
             }
             if (toRemove.Count > 0)
@@ -1200,6 +1232,68 @@ namespace MadMod
                 FaceDirection(droneGrid, navTarget - droneGrid.GetPosition());
             else
                 ReleaseGyroOverrides(droneGrid);
+        }
+
+        private void UpdateInterceptTargetPhysics(IMyCubeGrid droneGrid, DroneState state)
+        {
+            if (state.TargetEntityId == 0)
+            {
+                ReleaseAllFlightOverrides(droneGrid);
+                SetGridDampeners(droneGrid, true);
+                state.CurrentOrder = DroneOrderType.None;
+                SaveDroneStatesToWorldStorage();
+                BroadcastFleetSyncToAllClients();
+                OnFleetStateUpdated?.Invoke();
+                return;
+            }
+
+            IMyEntity targetEnt;
+            if (!MyAPIGateway.Entities.TryGetEntityById(state.TargetEntityId, out targetEnt) || targetEnt.MarkedForClose)
+            {
+                state.TargetEntityId = 0;
+                state.HasTargetDestination = false;
+                ReleaseAllFlightOverrides(droneGrid);
+                SetGridDampeners(droneGrid, true);
+                state.CurrentOrder = DroneOrderType.None;
+                SaveDroneStatesToWorldStorage();
+                BroadcastFleetSyncToAllClients();
+                OnFleetStateUpdated?.Invoke();
+                return;
+            }
+
+            IMyEntity rootTarget = targetEnt.GetTopMostParent() ?? targetEnt;
+            Vector3D targetCenter = rootTarget.WorldVolume.Center;
+            Vector3D targetVel = rootTarget.Physics != null ? (Vector3D)rootTarget.Physics.LinearVelocity : Vector3D.Zero;
+            state.TargetDestination = targetCenter;
+
+            Vector3D myPos = droneGrid.GetPosition();
+            Vector3D toTarget = targetCenter - myPos;
+            double dist = toTarget.Length();
+
+            double maxSpeed = GetDroneSpeedLimit(droneGrid, 100.0);
+            Vector3D curVel = (Vector3D)droneGrid.Physics.LinearVelocity;
+
+            // Proportional lead prediction so drones intercept moving targets cleanly
+            Vector3D aimPoint = targetCenter;
+            if (dist > 1.0 && targetVel.LengthSquared() > 0.25)
+            {
+                Vector3D toTargetDir = toTarget / dist;
+                double closingRate = Math.Max(15.0, Vector3D.Dot(curVel - targetVel, toTargetDir));
+                double tGo = MathHelper.Clamp(dist / closingRate, 0.0, 12.0);
+                aimPoint = targetCenter + (targetVel * tGo);
+            }
+
+            // Keep asteroid and friendly-fleet avoidance active so drones don't hit teammates or rocks
+            Vector3D navTarget = GetEffectiveNavigationTarget(droneGrid, state, aimPoint);
+            navTarget = ApplyFleetProximityAvoidance(droneGrid, navTarget);
+
+            // Command a velocity vector past the intercept point so FlyGridToTarget never decelerates before impact
+            Vector3D interceptDir = Vector3D.Normalize(navTarget - myPos);
+            Vector3D overshootTarget = navTarget + (interceptDir * 500.0);
+
+            SetGridDampeners(droneGrid, false);
+            FlyGridToTarget(droneGrid, overshootTarget, targetVel, maxSpeed: maxSpeed, brakingDecel: 0.1);
+            FaceDirection(droneGrid, navTarget - myPos);
         }
 
         private bool IsRootLeaderCoasting(IMyCubeGrid droneGrid)
@@ -1681,7 +1775,11 @@ namespace MadMod
                     if (hitGrid != null && !hitGrid.MarkedForClose)
                     {
                         if (!hitGrid.IsSameConstructAs(grid) && !IsSameFleetHierarchy(grid.EntityId, hitGrid.EntityId))
-                            isGridObstacle = true;
+                        {
+                            bool isInterceptTarget = (state.CurrentOrder == DroneOrderType.InterceptTarget && state.TargetEntityId == hitGrid.EntityId);
+                            if (!isInterceptTarget && !hitGrid.IsSameConstructAs(grid) && !IsSameFleetHierarchy(grid.EntityId, hitGrid.EntityId))
+                                isGridObstacle = true;
+                        }
                     }
                 }
 

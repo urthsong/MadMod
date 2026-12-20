@@ -55,7 +55,6 @@ namespace MadMod
                     ? $"Move ({navState.MyDestination.X:F0}, {navState.MyDestination.Y:F0}, {navState.MyDestination.Z:F0}){activeTag}"
                     : $"Move (Forward){activeTag}";
             }
-            // Inside BuildMenuTreeForGrid, right before building navSubMenu:
             bool hasStandoffOverride = false;
             double activeStandoff = LidarNavSession.Instance != null
                 ? LidarNavSession.Instance.GetEffectiveStandoffForGrid(grid.EntityId, out hasStandoffOverride)
@@ -97,6 +96,7 @@ namespace MadMod
             : "Flight Mode: Standard";
 
             var moveAiLabel = GetMoveAiLabel(grid);
+            string interceptLabel = (navState != null && navState.IsRammingStrike) ? "Intercept [ACTIVE]" : "Intercept";
 
             var navSubMenu = new List<MenuItem>()
             {
@@ -105,6 +105,7 @@ namespace MadMod
                 new MenuItem(flightModeLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleFlightMode)),
                 new MenuItem("Set Target", BuildSetMyDestinSubMenu(grid, navState)),
                 new MenuItem(moveLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleSelfMove)),
+                new MenuItem(interceptLabel, () => SendNavCmd(grid.EntityId, NavCommandType.ToggleSelfIntercept)),
             };
             if (navState != null && navState.FlightMode == SelfFlightMode.SingleAxis && !navState.HasMyDestination)
             {
@@ -140,6 +141,7 @@ namespace MadMod
                 new MenuItem("Clear Patrol Waypoints", () => SendFleetOrder(grid, DroneOrderType.ClearPatrolWaypoints)),
                 new MenuItem(fleetPatrolLabel, () => SendFleetOrder(grid, DroneOrderType.Patrol)),
                 new MenuItem(moveAiLabel, () => SendFleetOrder(grid, DroneOrderType.ToggleMoveAI)),
+                new MenuItem("Intercept", () => SendFleetOrder(grid, DroneOrderType.InterceptTarget)),
             };
             rootItems.Add(new MenuItem("Drones", droneSubMenu));
 
@@ -610,6 +612,16 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
             var antennas = new List<IMyRadioAntenna>();
             gts?.GetBlocksOfType(antennas, a => a.IsWorking && a.IsBroadcasting);
             if (antennas.Count == 0) return;
+
+            if (order == DroneOrderType.InterceptTarget)
+            {
+                var navState = LidarNavSession.Instance?.GetOrCreateNavState(commandGrid.EntityId);
+                if (navState == null || !navState.IsTargetLocked)
+                {
+                    MyAPIGateway.Utilities.ShowMessage("MadMod Nav", "Cannot Intercept: Lock a target in Lidar first.");
+                    return;
+                }
+            }
 
             bool useOwnPosition = (order == DroneOrderType.AddPatrolWaypoint && targetDroneId != 0)
                     || (order == DroneOrderType.SetHomePosition);
