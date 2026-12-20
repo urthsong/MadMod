@@ -1,4 +1,5 @@
 using VRage.ModAPI;
+using Sandbox.ModAPI.Interfaces;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -703,38 +704,6 @@ namespace MadMod
             }
             AlignSelfNoseToDirection(grid, toTarget);
         }
-        private void AlignSelfNoseToDirection(IMyCubeGrid grid, Vector3D worldDir)
-        {
-            if (worldDir.LengthSquared() < 1.0) return;
-            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
-            if (gts == null) return;
-            var gyros = new List<IMyGyro>();
-            gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid && g.IsFunctional);
-            if (gyros.Count == 0) return;
-            MatrixD shipMatrix = GetSelfReferenceMatrix(grid);
-            MatrixD invShipRot = MatrixD.Transpose(shipMatrix.GetOrientation());
-            Vector3D localFwd = Vector3D.TransformNormal(Vector3D.Normalize(worldDir), invShipRot);
-            double pitchErr = Math.Atan2(localFwd.Y, -localFwd.Z);
-            double yawErr = Math.Atan2(-localFwd.X, -localFwd.Z);
-            Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
-            Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invShipRot);
-            double kp = 0.75;
-            double kd = 1.35;
-            double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
-            double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
-            double cmdRoll = -localAngVel.Z * kd;
-            Vector3D worldCmd = Vector3D.TransformNormal(new Vector3D(cmdPitch, cmdYaw, cmdRoll), shipMatrix.GetOrientation());
-            for (int i = 0; i < gyros.Count; i++)
-            {
-                var g = gyros[i];
-                if (!g.Enabled) continue;
-                Vector3D gl = Vector3D.TransformNormal(worldCmd, MatrixD.Transpose(g.WorldMatrix.GetOrientation()));
-                g.GyroOverride = true;
-                g.Pitch = MathHelper.Clamp((float)(-gl.X), -1.0f, 1.0f);
-                g.Yaw = MathHelper.Clamp((float)(-gl.Y), -1.0f, 1.0f);
-                g.Roll = MathHelper.Clamp((float)(-gl.Z), -1.0f, 1.0f);
-            }
-        }
 
         private MatrixD GetSelfReferenceMatrix(IMyCubeGrid grid)
         {
@@ -748,6 +717,17 @@ namespace MadMod
         private void ReleaseSelfShipOverrides(IMyCubeGrid grid)
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts != null)
+            {
+                var controllers = new List<IMyShipController>();
+                gts.GetBlocksOfType(controllers, c => c.CubeGrid == grid);
+                for (int i = 0; i < controllers.Count; i++)
+                {
+                    if (!controllers[i].GetValueBool("ControlGyros"))
+                        controllers[i].SetValueBool("ControlGyros", true);
+                }
+            }
+
             if (gts != null)
             {
                 var thrusters = new List<IMyThrust>();
@@ -987,6 +967,7 @@ namespace MadMod
         {
             double speedSq = grid.Physics.LinearVelocity.LengthSquared();
 
+            //TrimResidualVelocityWithDampeners(grid, (Vector3D)grid.Physics.LinearVelocity);
             if (speedSq <= 0.0225)
             {
                 state.IsSelfStopping = false;
@@ -1003,13 +984,25 @@ namespace MadMod
         private void ReleaseSelfGyros(IMyCubeGrid grid)
         {
             var gyros = new List<IMyGyro>();
-            MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid)?.GetBlocksOfType(gyros, g => g.CubeGrid == grid);
-            for (int i = 0; i < gyros.Count; i++)
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts != null)
             {
-                gyros[i].Pitch = 0f;
-                gyros[i].Yaw = 0f;
-                gyros[i].Roll = 0f;
-                gyros[i].GyroOverride = false;
+                var controllers = new List<IMyShipController>();
+                gts.GetBlocksOfType(controllers, c => c.CubeGrid == grid);
+                for (int i = 0; i < controllers.Count; i++)
+                {
+                    if (!controllers[i].GetValueBool("ControlGyros"))
+                        controllers[i].SetValueBool("ControlGyros", true);
+                }
+
+                gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid);
+                for (int i = 0; i < gyros.Count; i++)
+                {
+                    gyros[i].Pitch = 0f;
+                    gyros[i].Yaw = 0f;
+                    gyros[i].Roll = 0f;
+                    gyros[i].GyroOverride = false;
+                }
             }
         }
 
@@ -1029,6 +1022,18 @@ namespace MadMod
                     grid.Physics.Activate();
                 if (grid.Physics.LinearVelocity.LengthSquared() < 0.001 && grid.Physics.AngularVelocity.LengthSquared() < 0.001)
                     grid.Physics.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE, grid.WorldMatrix.Forward * 1.0, null, null);
+            }
+
+            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (gts != null)
+            {
+                var controllers = new List<IMyShipController>();
+                gts.GetBlocksOfType(controllers, c => c.CubeGrid == grid);
+                for (int i = 0; i < controllers.Count; i++)
+                {
+                    if (controllers[i].GetValueBool("ControlGyros"))
+                        controllers[i].SetValueBool("ControlGyros", false);
+                }
             }
 
             Vector3D tgtVel, tgtPos = ResolveLiveDestination(state, out tgtVel);
@@ -1272,40 +1277,50 @@ namespace MadMod
             for (int i = 0; i < primaryThrusters.Count; i++)
                 primaryThrusters[i].ThrustOverridePercentage = overridePercent;
         }
-        private void AlignSelfThrustAxisToDirection(IMyCubeGrid grid, Vector3D currentWorldThrustDir, Vector3D desiredWorldThrustDir)
+
+        private void AlignSelfNoseToDirection(IMyCubeGrid grid, Vector3D worldDir)
         {
-            var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
-            if (gts == null) return;
-            var gyros = new List<IMyGyro>();
-            gts.GetBlocksOfType(gyros, g => g.CubeGrid == grid && g.IsFunctional);
-            if (gyros.Count == 0) return;
-            Vector3D refUp = grid.WorldMatrix.Up;
-            if (Math.Abs(Vector3D.Dot(currentWorldThrustDir, refUp)) > 0.95)
-                refUp = grid.WorldMatrix.Right;
-            MatrixD refMatrix = MatrixD.CreateWorld(grid.GetPosition(), currentWorldThrustDir, refUp);
-            MatrixD invRefRot = MatrixD.Transpose(refMatrix.GetOrientation());
-            Vector3D localTarget = Vector3D.TransformNormal(desiredWorldThrustDir, invRefRot);
-            double pitchErr = Math.Atan2(localTarget.Y, -localTarget.Z);
-            double yawErr = Math.Atan2(-localTarget.X, -localTarget.Z);
-            Vector3D worldAngVel = grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero;
-            Vector3D localAngVel = Vector3D.TransformNormal(worldAngVel, invRefRot);
-            double kp = 0.75;
-            double kd = 1.35;
-            double cmdPitch = (pitchErr * kp) - (localAngVel.X * kd);
-            double cmdYaw = (yawErr * kp) - (localAngVel.Y * kd);
-            double cmdRoll = -localAngVel.Z * kd;
-            Vector3D worldCmd = Vector3D.TransformNormal(new Vector3D(cmdPitch, cmdYaw, cmdRoll), refMatrix.GetOrientation());
-            for (int i = 0; i < gyros.Count; i++)
+            if (worldDir.LengthSquared() < 1e-6) return;
+            MatrixD refMat = GetSelfReferenceMatrix(grid);
+            AlignSelfThrustAxisToDirection(grid, refMat.Forward, Vector3D.Normalize(worldDir));
+        }
+
+        private void AlignSelfThrustAxisToDirection(IMyCubeGrid grid, Vector3D curAxis, Vector3D tgtAxis)
+        {
+            var termSys = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
+            if (termSys == null) return;
+
+            var gyroList = new List<IMyGyro>();
+            termSys.GetBlocksOfType(gyroList, g => g.CubeGrid == grid && g.IsFunctional);
+            if (gyroList.Count == 0) return;
+
+            Vector3D upRef = Math.Abs(Vector3D.Dot(curAxis, grid.WorldMatrix.Up)) > 0.95 ? grid.WorldMatrix.Right : grid.WorldMatrix.Up;
+            MatrixD frame = MatrixD.CreateWorld(grid.GetPosition(), curAxis, upRef);
+            MatrixD invRot = MatrixD.Transpose(frame.GetOrientation());
+            Vector3D locTgt = Vector3D.TransformNormal(tgtAxis, invRot);
+
+            double pitchRad = Math.Atan2(locTgt.Y, -locTgt.Z);
+            double yawRad = Math.Atan2(-locTgt.X, -locTgt.Z);
+            Vector3D locSpin = Vector3D.TransformNormal(grid.Physics != null ? (Vector3D)grid.Physics.AngularVelocity : Vector3D.Zero, invRot);
+
+            // Exponential-style power curve: max torque near 180° (pi rad), gentle micro-creep near 0°
+            double pDrive = Math.Sign(pitchRad) * Math.Pow(Math.Min(1.0, Math.Abs(pitchRad) / 1.4), 1.65) * 2.2 - (locSpin.X * 1.15);
+            double yDrive = Math.Sign(yawRad) * Math.Pow(Math.Min(1.0, Math.Abs(yawRad) / 1.4), 1.65) * 2.2 - (locSpin.Y * 1.15);
+            double rDrive = -locSpin.Z * 1.15;
+
+            Vector3D worldTorque = Vector3D.TransformNormal(new Vector3D(pDrive, yDrive, rDrive), frame.GetOrientation());
+            for (int i = 0; i < gyroList.Count; i++)
             {
-                var g = gyros[i];
-                if (!g.Enabled) continue;
-                Vector3D gl = Vector3D.TransformNormal(worldCmd, MatrixD.Transpose(g.WorldMatrix.GetOrientation()));
-                g.GyroOverride = true;
-                g.Pitch = MathHelper.Clamp((float)(-gl.X), -1.0f, 1.0f);
-                g.Yaw = MathHelper.Clamp((float)(-gl.Y), -1.0f, 1.0f);
-                g.Roll = MathHelper.Clamp((float)(-gl.Z), -1.0f, 1.0f);
+                var gyro = gyroList[i];
+                if (!gyro.Enabled) continue;
+                Vector3D gLocal = Vector3D.TransformNormal(worldTorque, MatrixD.Transpose(gyro.WorldMatrix.GetOrientation()));
+                gyro.GyroOverride = true;
+                gyro.Pitch = MathHelper.Clamp((float)(-gLocal.X), -1.0f, 1.0f);
+                gyro.Yaw = MathHelper.Clamp((float)(-gLocal.Y), -1.0f, 1.0f);
+                gyro.Roll = MathHelper.Clamp((float)(-gLocal.Z), -1.0f, 1.0f);
             }
         }
+
         private void SetSelfDampeners(IMyCubeGrid grid, bool enabled)
         {
             var gts = MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid);
@@ -1497,6 +1512,61 @@ namespace MadMod
                 else if (push.Z < -0.5 && localForce.Z < 0 && maxF > 0) pct = MathHelper.Clamp((float)(-localForce.Z / maxF), 0f, 1f);
                 t.ThrustOverridePercentage = pct;
             }
+        }
+
+        private bool TrimResidualVelocityWithDampeners(IMyCubeGrid grid, Vector3D relVel)
+        {
+            // Done once total residual speed is <= 0.02 m/s
+            if (relVel.LengthSquared() <= 0.0004)
+            {
+                ReleaseSelfShipOverrides(grid);
+                SetSelfDampeners(grid, true);
+                return true;
+            }
+
+            Vector3D axis; float newtons;
+            var thrusters = GetSelfDominantAxisThrusters(grid, out axis, out newtons);
+            if (thrusters.Count == 0 || newtons <= 0f)
+            {
+                ReleaseSelfShipOverrides(grid);
+                SetSelfDampeners(grid, true);
+                return true;
+            }
+
+            // Clear manual overrides and let native dampeners handle precision braking
+            SetSelfPrimaryThrustOverride(grid, thrusters, 0f);
+            SetSelfDampeners(grid, true);
+
+            // Fixed world basis vectors (Forward = -Z, Up = +Y, Left = -X) so axes don't spin while rotating
+            Vector3D[] basisAxes = new[] { Vector3D.Forward, Vector3D.Up, Vector3D.Left };
+            double bestMag = 0.02;
+            Vector3D opposeDir = Vector3D.Zero;
+
+            for (int i = 0; i < 3; i++)
+            {
+                double comp = Vector3D.Dot(relVel, basisAxes[i]);
+                double mag = Math.Abs(comp);
+                if (mag > bestMag)
+                {
+                    bestMag = mag;
+                    opposeDir = -Math.Sign(comp) * basisAxes[i];
+                }
+            }
+
+            if (opposeDir.LengthSquared() < 0.5)
+            {
+                ReleaseSelfShipOverrides(grid);
+                return true;
+            }
+
+            Vector3D thrustDir = Vector3D.Normalize(Vector3D.TransformNormal(axis, grid.WorldMatrix.GetOrientation()));
+            Vector3D noseFwd = GetSelfReferenceMatrix(grid).Forward;
+            if (Vector3D.Dot(thrustDir, noseFwd) > 0.9)
+                AlignSelfNoseToDirection(grid, opposeDir);
+            else
+                AlignSelfThrustAxisToDirection(grid, thrustDir, opposeDir);
+
+            return false;
         }
         private void SendChatToPlayer(ulong steamId, string msg)
         {
