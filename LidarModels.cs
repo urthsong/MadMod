@@ -22,6 +22,7 @@ namespace MadMod
         ToggleAlignTo = 13,
         ToggleFlightMode = 14,
         ChangeCruiseDirection = 15,
+        ToggleTargetLock = 16,
     }
 
     public enum SelfFlightMode : byte { Standard = 0, SingleAxis = 1 }
@@ -131,6 +132,12 @@ namespace MadMod
 
         [ProtoMember(15)]
         public bool IsCruiseAligning;
+
+        [ProtoMember(16)]
+        public bool IsTargetLocked;
+
+        [ProtoMember(17)]
+        public long LockedEntityId;
     }
 
     [ProtoContract]
@@ -164,6 +171,11 @@ namespace MadMod
         public int CruiseAlignTicks;
         public bool IsAvoidingObstacle;
         public bool IsRammingStrike;
+        public bool IsTargetLocked;
+        public long LockedEntityId;
+        public int LockLostTicks;
+        public bool IsStreamingDestinToDrones;
+        public int LastDroneStreamTick;
     }
     public class PlayerShipStandoffEntry
     {
