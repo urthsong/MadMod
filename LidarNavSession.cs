@@ -547,25 +547,19 @@ namespace MadMod
                     else
                     {
                         long candidateId = 0;
+                        var scanCam = MyAPIGateway.Entities.GetEntityById(state.SelectedCameraId) as IMyCameraBlock;
+                        double scanRange = state.ScanRangeMeters;
+                        if (scanCam != null && scanCam.RaycastDistanceLimit > 0 && scanRange > scanCam.RaycastDistanceLimit)
+                            scanRange = scanCam.RaycastDistanceLimit;
 
-                        // 1. Check if the last Lidar scan already captured a valid dynamic target
+                        if (scanCam != null && !scanCam.MarkedForClose && scanCam.IsWorking && scanCam.CanScan(scanRange))
+                            ExecuteLidarRaycast(grid, state, senderSteamId);
+
                         if (state.LastScan != null && state.LastScan.HasData && IsTrackableDynamicEntity(state.LastScan))
                         {
                             var ent = MyAPIGateway.Entities.GetEntityById(state.LastScan.EntityId);
                             if (ent != null && !ent.MarkedForClose && ent.EntityId != grid.EntityId)
                                 candidateId = ent.EntityId;
-                        }
-
-                        // 2. Otherwise perform a fresh Lidar raycast from the selected scan camera (or ship forward)
-                        if (candidateId == 0)
-                        {
-                            ExecuteLidarRaycast(grid, state, senderSteamId);
-                            if (state.LastScan != null && state.LastScan.HasData && IsTrackableDynamicEntity(state.LastScan))
-                            {
-                                var ent = MyAPIGateway.Entities.GetEntityById(state.LastScan.EntityId);
-                                if (ent != null && !ent.MarkedForClose && ent.EntityId != grid.EntityId)
-                                    candidateId = ent.EntityId;
-                            }
                         }
 
                         if (candidateId != 0)
@@ -745,6 +739,11 @@ namespace MadMod
                 yawDeg = _lastPannedYawDeg;
             }
 
+            // Cone-assisted aim snap (0.45 deg): refines pitch/yaw onto the nearest dynamic target near the crosshair
+            // while still using a single cam.Raycast() so line-of-sight and camera charge rules remain 100% intact.
+            double maxConeLimit = cam.RaycastConeLimit > 0 ? cam.RaycastConeLimit : 45.0;
+            TrySnapAimToConeTarget(cam, grid, range, maxConeLimit, 0.45, ref pitchDeg, ref yawDeg);
+
             Sandbox.ModAPI.Ingame.MyDetectedEntityInfo info = cam.Raycast(range, pitchDeg, yawDeg);
             if (info.IsEmpty())
             {
@@ -773,6 +772,101 @@ namespace MadMod
                 DistanceMeters = Vector3D.Distance(cam.GetPosition(), hitPos)
             };
         }
+
+        private void TrySnapAimToConeTarget(IMyCameraBlock cam, IMyCubeGrid selfGrid, double range, double cameraConeLimitDeg, double snapConeDeg, ref float pitchDeg, ref float yawDeg)
+        {
+            MatrixD camMat = cam.WorldMatrix;
+            Vector3D camPos = camMat.Translation;
+
+            double pitchRad = MathHelper.ToRadians(pitchDeg);
+            double yawRad = MathHelper.ToRadians(yawDeg);
+            Vector3D localAim = Vector3D.Normalize(new Vector3D(
+                -Math.Sin(yawRad) * Math.Cos(pitchRad),
+                Math.Sin(pitchRad),
+                -Math.Cos(yawRad) * Math.Cos(pitchRad)
+            ));
+            Vector3D worldAimDir = Vector3D.TransformNormal(localAim, camMat.GetOrientation());
+
+            double minCosAngle = Math.Cos(MathHelper.ToRadians(snapConeDeg));
+            double bestScore = minCosAngle;
+            IMyEntity bestTargetEnt = null;
+
+            var sphere = new BoundingSphereD(camPos, range);
+            var entities = MyAPIGateway.Entities.GetTopMostEntitiesInSphere(ref sphere);
+            MatrixD invCamRot = MatrixD.Transpose(camMat.GetOrientation());
+
+            for (int i = 0; i < entities.Count; i++)
+            {
+                var ent = entities[i];
+                if (ent == null || ent.MarkedForClose || ent.Physics == null)
+                    continue;
+
+                var targetGrid = ent as IMyCubeGrid;
+                var targetChar = ent as IMyCharacter;
+                if (targetGrid == null && targetChar == null)
+                    continue;
+
+                if (targetGrid != null && selfGrid != null && targetGrid.IsSameConstructAs(selfGrid))
+                    continue;
+
+                Vector3D targetCenter = ent.WorldVolume.Center;
+                Vector3D toTarget = targetCenter - camPos;
+                double dist = toTarget.Length();
+                if (dist < 10.0 || dist > range)
+                    continue;
+
+                Vector3D dirToTarget = toTarget / dist;
+                double cosAngle = Vector3D.Dot(worldAimDir, dirToTarget);
+
+                double angularRadius = Math.Atan2(ent.WorldVolume.Radius * 0.85, dist);
+                double effectiveCosLimit = Math.Cos(MathHelper.ToRadians(snapConeDeg) + angularRadius);
+
+                if (cosAngle >= effectiveCosLimit && cosAngle > bestScore)
+                {
+                    Vector3D localTarget = Vector3D.TransformNormal(dirToTarget, invCamRot);
+                    double snapPitch = MathHelper.ToDegrees(Math.Atan2(localTarget.Y, -localTarget.Z));
+                    double snapYaw = MathHelper.ToDegrees(Math.Atan2(-localTarget.X, -localTarget.Z));
+
+                    if (Math.Abs(snapPitch) <= cameraConeLimitDeg && Math.Abs(snapYaw) <= cameraConeLimitDeg)
+                    {
+                        bestScore = cosAngle;
+                        bestTargetEnt = ent;
+                    }
+                }
+            }
+
+            if (bestTargetEnt != null)
+            {
+                Vector3D solidAimPos = GetSolidTargetAimPoint(bestTargetEnt);
+                Vector3D localTarget = Vector3D.TransformNormal(Vector3D.Normalize(solidAimPos - camPos), invCamRot);
+                pitchDeg = MathHelper.Clamp((float)MathHelper.ToDegrees(Math.Atan2(localTarget.Y, -localTarget.Z)), (float)-cameraConeLimitDeg, (float)cameraConeLimitDeg);
+                yawDeg = MathHelper.Clamp((float)MathHelper.ToDegrees(Math.Atan2(-localTarget.X, -localTarget.Z)), (float)-cameraConeLimitDeg, (float)cameraConeLimitDeg);
+            }
+        }
+
+        private Vector3D GetSolidTargetAimPoint(IMyEntity ent)
+        {
+            var targetGrid = ent as IMyCubeGrid;
+            if (targetGrid == null)
+                return ent.WorldVolume.Center;
+
+            // 1. Check if the bounding-sphere center already contains a physical block
+            Vector3I centerCell = targetGrid.WorldToGridInteger(targetGrid.WorldVolume.Center);
+            var centerBlock = targetGrid.GetCubeBlock(centerCell);
+            if (centerBlock != null)
+                return targetGrid.GridIntegerToWorld(centerBlock.Position);
+
+            // 2. Otherwise grab the first solid block on the grid so asymmetric/hollow ships never miss
+            Vector3D foundBlockWorldPos = targetGrid.WorldVolume.Center;
+            targetGrid.GetBlocks(null, slim =>
+            {
+                foundBlockWorldPos = targetGrid.GridIntegerToWorld(slim.Position);
+                return false; // Stop immediately after finding the first block
+            });
+
+            return foundBlockWorldPos;
+        }
+
         private void SendFleetDestinationOrder(IMyCubeGrid commandGrid, DroneOrderType order, Vector3D targetCoords, long targetEntityId = 0)
         {
             if (GridCommsSession.Instance == null) return;
