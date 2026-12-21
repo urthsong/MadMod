@@ -1289,10 +1289,10 @@ namespace MadMod
 
             // Command a velocity vector past the intercept point so FlyGridToTarget never decelerates before impact
             Vector3D interceptDir = Vector3D.Normalize(navTarget - myPos);
-            Vector3D overshootTarget = navTarget + (interceptDir * 500.0);
+            Vector3D overshootTarget = navTarget + (interceptDir * 2000.0);
 
             SetGridDampeners(droneGrid, false);
-            FlyGridToTarget(droneGrid, overshootTarget, targetVel, maxSpeed: maxSpeed, brakingDecel: 0.1);
+            FlyGridToTarget(droneGrid, overshootTarget, targetVel, maxSpeed: maxSpeed, brakingDecel: 50);
             FaceDirection(droneGrid, navTarget - myPos);
         }
 
