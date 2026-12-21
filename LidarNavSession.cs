@@ -19,6 +19,8 @@ namespace MadMod
         private const ushort NavChannelId = 49283;
         private const string PlayerShipSaveFileName = "MadModPlayerShipSettings.xml";
         private readonly Dictionary<long, double> _playerShipStandoffs = new Dictionary<long, double>();
+        private readonly Dictionary<long, SelfFlightMode> _playerShipFlightModes = new Dictionary<long, SelfFlightMode>();
+
         public static event Action OnNavStateUpdated;
         private readonly Dictionary<long, GridNavState> _navStates = new Dictionary<long, GridNavState>();
         private int _tickCounter;
@@ -32,9 +34,9 @@ namespace MadMod
             try
             {
                 Instance = this;
+                LoadPlayerShipSettingsFromLocalStorage();
                 MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(NavChannelId, OnNavMessageReceived);
                 MyAPIGateway.Utilities.MessageEntered += OnChatMessageEntered;
-                LoadPlayerShipSettingsFromLocalStorage();
             }
             catch (Exception ex)
             {
@@ -45,18 +47,40 @@ namespace MadMod
 
         public override void BeforeStart()
         {
-            // Push any saved per-ship standoff overrides from player's local storage to the server
-            foreach (var kvp in _playerShipStandoffs)
+            var standoffs = new List<KeyValuePair<long, double>>(_playerShipStandoffs);
+            for (int i = 0; i < standoffs.Count; i++)
             {
+                var kvp = standoffs[i];
                 var st = GetOrCreateNavState(kvp.Key);
                 st.StandoffOverrideMeters = kvp.Value;
-                SendNavCommand(new NavCommandPacket
+                if (!MyAPIGateway.Session.IsServer)
                 {
-                    Command = NavCommandType.SetGridStandoffOverride,
-                    GridEntityId = kvp.Key,
-                    StandoffOverrideMeters = kvp.Value
-                });
+                    SendNavCommand(new NavCommandPacket
+                    {
+                        Command = NavCommandType.SetGridStandoffOverride,
+                        GridEntityId = kvp.Key,
+                        StandoffOverrideMeters = kvp.Value
+                    });
+                }
             }
+
+            var flightModes = new List<KeyValuePair<long, SelfFlightMode>>(_playerShipFlightModes);
+            for (int i = 0; i < flightModes.Count; i++)
+            {
+                var kvp = flightModes[i];
+                var st = GetOrCreateNavState(kvp.Key);
+                st.FlightMode = kvp.Value;
+                if (!MyAPIGateway.Session.IsServer && st.FlightMode != SelfFlightMode.Standard)
+                {
+                    SendNavCommand(new NavCommandPacket
+                    {
+                        Command = NavCommandType.SetGridFlightMode,
+                        GridEntityId = kvp.Key,
+                        FlightMode = kvp.Value
+                    });
+                }
+            }
+
             if (!MyAPIGateway.Session.IsServer)
             {
                 SendNavCommand(new NavCommandPacket { Command = NavCommandType.RequestNavSync });
@@ -90,7 +114,10 @@ namespace MadMod
             GridNavState state;
             if (!_navStates.TryGetValue(gridId, out state))
             {
-                state = new GridNavState { GridEntityId = gridId };
+                SelfFlightMode savedMode;
+                if (!_playerShipFlightModes.TryGetValue(gridId, out savedMode))
+                    savedMode = SelfFlightMode.Standard;
+                state = new GridNavState { GridEntityId = gridId, FlightMode = savedMode };
                 _navStates[gridId] = state;
             }
             return state;
@@ -216,8 +243,6 @@ namespace MadMod
             }
             return false;
         }
-
-        // --- Network Sync ---
         private void OnNavMessageReceived(ushort handlerId, byte[] rawBytes, ulong senderSteamId, bool isFromServer)
         {
             if (rawBytes == null || rawBytes.Length == 0) return;
@@ -240,6 +265,9 @@ namespace MadMod
                     var sync = MyAPIGateway.Utilities.SerializeFromBinary<GridNavSyncPacket>(rawBytes);
                     if (sync?.Entries != null)
                     {
+                        bool flightModeChanged = false;
+                        long controlledGridId = (MyAPIGateway.Session?.ControlledObject?.Entity as IMyCubeBlock)?.CubeGrid?.EntityId ?? 0;
+
                         foreach (var e in sync.Entries)
                         {
                             var st = GetOrCreateNavState(e.GridEntityId);
@@ -259,7 +287,23 @@ namespace MadMod
                             st.IsCruiseAligning = e.IsCruiseAligning;
                             st.IsTargetLocked = e.IsTargetLocked;
                             st.LockedEntityId = e.LockedEntityId;
+                            st.IsRammingStrike = e.IsRammingStrike;
+
+                            // Persist flight mode locally if this is a ship we already track or are currently piloting
+                            SelfFlightMode prevSavedMode;
+                            bool isTrackedLocally = _playerShipFlightModes.TryGetValue(e.GridEntityId, out prevSavedMode);
+                            if (isTrackedLocally || (controlledGridId != 0 && e.GridEntityId == controlledGridId))
+                            {
+                                if (!isTrackedLocally || prevSavedMode != e.FlightMode)
+                                {
+                                    _playerShipFlightModes[e.GridEntityId] = e.FlightMode;
+                                    flightModeChanged = true;
+                                }
+                            }
                         }
+
+                        if (flightModeChanged)
+                            SavePlayerShipSettingsToLocalStorage();
                     }
                     OnNavStateUpdated?.Invoke();
                 }
@@ -474,8 +518,10 @@ namespace MadMod
                     ReleaseSelfShipOverrides(grid);
                     SetSelfDampeners(grid, true);
                     state.FlightMode = state.FlightMode == SelfFlightMode.Standard
-                    ? SelfFlightMode.SingleAxis
-                    : SelfFlightMode.Standard;
+                        ? SelfFlightMode.SingleAxis
+                        : SelfFlightMode.Standard;
+                    _playerShipFlightModes[grid.EntityId] = state.FlightMode;
+                    SavePlayerShipSettingsToLocalStorage();
                     break;
                 case NavCommandType.SendDestinToFleet:
                     {
@@ -612,6 +658,14 @@ namespace MadMod
                         state.CachedAvoidanceDir = Vector3D.Zero;
                         state.IsCruiseAligning = false;
                         state.IsSelfMoving = true;
+                    }
+                    break;
+                case NavCommandType.SetGridFlightMode:
+                    state.FlightMode = cmd.FlightMode;
+                    _playerShipFlightModes[grid.EntityId] = state.FlightMode;
+                    if (MyAPIGateway.Session.IsServer)
+                    {
+                        SavePlayerShipSettingsToLocalStorage();
                     }
                     break;
             }
@@ -1849,6 +1903,7 @@ namespace MadMod
             ? GridCommsNetworkManager.Settings.ParkingStandoffRadiusMeters
             : 80.0;
         }
+
         public void SetPlayerShipStandoffOverride(long gridId, double meters)
         {
             if (meters <= 0.0)
@@ -1869,6 +1924,7 @@ namespace MadMod
                 StandoffOverrideMeters = state.StandoffOverrideMeters
             });
         }
+
         private void LoadPlayerShipSettingsFromLocalStorage()
         {
             try
@@ -1879,14 +1935,22 @@ namespace MadMod
                 {
                     var data = MyAPIGateway.Utilities.SerializeFromXML<PlayerShipSettingsSaveData>(reader.ReadToEnd());
                     _playerShipStandoffs.Clear();
+                    _playerShipFlightModes.Clear();
                     if (data?.ShipStandoffs != null)
                     {
                         foreach (var entry in data.ShipStandoffs)
                         {
-                            if (entry.GridEntityId != 0 && entry.StandoffMeters > 0.0)
-                            {
+                            if (entry.GridEntityId == 0)
+                                continue;
+
+                            if (entry.StandoffMeters > 0.0)
                                 _playerShipStandoffs[entry.GridEntityId] = entry.StandoffMeters;
-                            }
+
+                            _playerShipFlightModes[entry.GridEntityId] = entry.FlightMode;
+
+                            GridNavState existing;
+                            if (_navStates.TryGetValue(entry.GridEntityId, out existing))
+                                existing.FlightMode = entry.FlightMode;
                         }
                     }
                 }
@@ -1896,17 +1960,30 @@ namespace MadMod
                 MyLog.Default.WriteLine($"[MadMod] Failed to load {PlayerShipSaveFileName}: {ex}");
             }
         }
+
         private void SavePlayerShipSettingsToLocalStorage()
         {
             try
             {
+                var allGridIds = new HashSet<long>(_playerShipStandoffs.Keys);
+                foreach (var id in _playerShipFlightModes.Keys)
+                    allGridIds.Add(id);
+
                 var data = new PlayerShipSettingsSaveData();
-                foreach (var kvp in _playerShipStandoffs)
+                foreach (var gridId in allGridIds)
                 {
+                    double standoff;
+                    _playerShipStandoffs.TryGetValue(gridId, out standoff);
+
+                    SelfFlightMode flightMode;
+                    if (!_playerShipFlightModes.TryGetValue(gridId, out flightMode))
+                        flightMode = SelfFlightMode.Standard;
+
                     data.ShipStandoffs.Add(new PlayerShipStandoffEntry
                     {
-                        GridEntityId = kvp.Key,
-                        StandoffMeters = kvp.Value
+                        GridEntityId = gridId,
+                        StandoffMeters = standoff,
+                        FlightMode = flightMode
                     });
                 }
                 string xml = MyAPIGateway.Utilities.SerializeToXML(data);

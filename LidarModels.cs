@@ -24,6 +24,7 @@ namespace MadMod
         ChangeCruiseDirection = 15,
         ToggleTargetLock = 16,
         ToggleSelfIntercept = 17,
+        SetGridFlightMode = 18,
     }
 
     public enum SelfFlightMode : byte { Standard = 0, SingleAxis = 1 }
@@ -54,6 +55,9 @@ namespace MadMod
 
         [ProtoMember(8)]
         public Vector3D HeadingOverride;
+
+        [ProtoMember(9)] 
+        public SelfFlightMode FlightMode;
     }
 
     [ProtoContract]
@@ -186,6 +190,7 @@ namespace MadMod
     {
         public long GridEntityId;
         public double StandoffMeters;
+        public SelfFlightMode FlightMode = SelfFlightMode.Standard;
     }
 
     [XmlRoot("MadModPlayerShipSettings")]
