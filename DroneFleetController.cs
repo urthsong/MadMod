@@ -758,6 +758,9 @@ namespace MadMod
                     }
                     state.FailsafeTriggered = false;
                     break;
+                case DroneOrderType.ToggleFlightMode:
+                    LidarNavSession.Instance?.ToggleRemoteGridFlightMode(droneGrid);
+                    break;
             }
             SaveDroneStatesToWorldStorage();
             BroadcastFleetSyncToAllClients();
@@ -2066,7 +2069,7 @@ namespace MadMod
 
             // Only engage combat override if this drone is actively part of a fleet or executing an order
             if (state.LeaderGridId == 0 && state.CurrentOrder == DroneOrderType.None && !state.IsInCombatOverride)
-               return;
+                return;
 
             long ownerId = (droneGrid.BigOwners != null && droneGrid.BigOwners.Count > 0)
                 ? droneGrid.BigOwners[0]

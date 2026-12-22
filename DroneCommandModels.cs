@@ -45,6 +45,7 @@ namespace MadMod
         ClearDestination = 16,
         SetFailsafePolicy = 17,
         InterceptTarget = 18,
+        ToggleFlightMode = 19,
     }
 
     public enum FormationPresetType : byte

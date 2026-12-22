@@ -473,8 +473,15 @@ namespace MadMod
                 float pwr = dState != null ? dState.SyncedPowerPercent : 100f;
                 float h2 = dState != null ? dState.SyncedHydrogenPercent : -1f;
                 float hull = dState != null ? dState.SyncedIntegrityPercent : 100f;
+
+                var navState = LidarNavSession.Instance?.GetOrCreateNavState(targetId);
+                string flightModeLabel = (navState != null && navState.FlightMode == SelfFlightMode.SingleAxis)
+            ? "Single-Axis"
+            : "Standard";
+
                 var telemetrySubMenu = new List<MenuItem>()
 {
+new MenuItem($"Flight Mode: {flightModeLabel}", DoNothing),
 new MenuItem($"Range: {distStr}", DoNothing),
 new MenuItem($"Speed: {spd:F1} m/s", DoNothing),
 new MenuItem($"Battery: {pwr:F0}%", DoNothing),
@@ -509,6 +516,7 @@ new MenuItem($"Hull Integrity: {hull:F0}%", DoNothing)
                 var singleShipCommands = new List<MenuItem>()
                 {
                     new MenuItem("Telemetry", telemetrySubMenu),
+                    new MenuItem($"Toggle Flight Mode ({flightModeLabel})", () => SendFleetOrder(commandGrid, DroneOrderType.ToggleFlightMode, targetId)),
                     new MenuItem("Assign Leader", assignLeaderSubMenu),
                     new MenuItem("Set Formation Offset", () => SendFleetOrder(commandGrid, DroneOrderType.SetFormationOffset, targetId)),
                     new MenuItem("Formation Presets", formationPresetsMenu),
