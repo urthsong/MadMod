@@ -1887,6 +1887,18 @@ namespace MadMod
             }
         }
 
+        public void ToggleRemoteGridFlightMode(IMyCubeGrid grid)
+        {
+            if (grid == null) return;
+            var navState = GetOrCreateNavState(grid.EntityId);
+            navState.FlightMode = navState.FlightMode == SelfFlightMode.Standard
+                ? SelfFlightMode.SingleAxis
+                : SelfFlightMode.Standard;
+            _playerShipFlightModes[grid.EntityId] = navState.FlightMode;
+            SavePlayerShipSettingsToLocalStorage();
+            BroadcastNavSync();
+        }
+
         private void SendChatToPlayer(ulong steamId, string msg)
         {
             if (steamId == MyAPIGateway.Multiplayer.MyId)
