@@ -1401,41 +1401,6 @@ namespace MadMod
             FlyGridToTarget(droneGrid, navTarget, leaderVel, maxSpeed: 100.0, brakingDecel: 4.5);
         }
 
-        private void UpdateSpaceCoastPhysics(IMyCubeGrid droneGrid, DroneState state)
-        {
-            if (droneGrid.Physics.Gravity.LengthSquared() > 0.01f)
-            {
-                state.CurrentOrder = DroneOrderType.FollowLeader;
-                SetGridDampeners(droneGrid, true);
-                BroadcastFleetSyncToAllClients();
-                OnFleetStateUpdated?.Invoke();
-                return;
-            }
-            IMyEntity leaderEnt;
-            if (!MyAPIGateway.Entities.TryGetEntityById(state.LeaderGridId, out leaderEnt) ||
-            leaderEnt.MarkedForClose || leaderEnt.Physics == null)
-                return;
-            var leaderGrid = leaderEnt as IMyCubeGrid;
-            MatrixD leaderMatrix = leaderGrid != null ? GetShipReferenceMatrix(leaderGrid) : leaderEnt.WorldMatrix;
-            Vector3D targetPos = leaderMatrix.Translation +
-    Vector3D.TransformNormal(state.FormationLocalOffset, leaderMatrix.GetOrientation());
-            Vector3D leaderVel = (Vector3D)leaderEnt.Physics.LinearVelocity;
-            double distSq = Vector3D.DistanceSquared(droneGrid.GetPosition(), targetPos);
-            double velDiffSq = ((Vector3D)droneGrid.Physics.LinearVelocity - leaderVel).LengthSquared();
-            if (distSq <= 225.0 && velDiffSq <= 1.0)
-            {
-                ReleaseThrusterOverrides(droneGrid);
-                SetGridDampeners(droneGrid, false);
-                AlignGridToTargetOrientation(droneGrid, leaderMatrix);
-            }
-            else
-            {
-                SetGridDampeners(droneGrid, true);
-                FlyGridToTarget(droneGrid, targetPos, leaderVel, maxSpeed: 100.0);
-                AlignGridToTargetOrientation(droneGrid, leaderMatrix);
-            }
-        }
-
         private Vector3D GetDroneHomeTarget(DroneState state)
         {
             Vector3D rootHome;
@@ -2076,14 +2041,6 @@ namespace MadMod
         // =====================================================================
         // COMBAT OVERRIDE AUTO-RESUME (USES AI OFFENSIVE / DEFENSIVE WHEN ARMED)
         // =====================================================================
-        private bool IsAiBehaviorActive(IMyFunctionalBlock block)
-        {
-            if (block == null || !block.IsWorking) return false;
-            if (block.GetProperty("ActivateBehavior") != null)
-                return block.GetValueBool("ActivateBehavior");
-            return false;
-        }
-
 
         private void CheckCombatOverrideAndAutoResume(IMyCubeGrid droneGrid, DroneState state)
         {
@@ -2109,7 +2066,7 @@ namespace MadMod
 
             // Only engage combat override if this drone is actively part of a fleet or executing an order
             if (state.LeaderGridId == 0 && state.CurrentOrder == DroneOrderType.None && !state.IsInCombatOverride)
-                return;
+               return;
 
             long ownerId = (droneGrid.BigOwners != null && droneGrid.BigOwners.Count > 0)
                 ? droneGrid.BigOwners[0]
@@ -2377,9 +2334,14 @@ namespace MadMod
 
             foreach (var slim in blocks)
             {
-                totalBlocks++;
-                if (slim.FatBlock == null || slim.FatBlock.IsFunctional)
-                    functionalBlocks++;
+                //if (slim.FatBlock == null || slim.FatBlock.IsFunctional)
+                //JAB DEBUG It is more useful to only consider functional blocks for integrity calculation
+                if (slim.FatBlock != null)
+                {
+                    totalBlocks++;
+                    if (slim.FatBlock.IsFunctional)
+                        functionalBlocks++;
+                }
 
                 var battery = slim.FatBlock as IMyBatteryBlock;
                 if (battery != null && battery.IsFunctional)
