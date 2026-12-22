@@ -522,6 +522,7 @@ namespace MadMod
                         : SelfFlightMode.Standard;
                     _playerShipFlightModes[grid.EntityId] = state.FlightMode;
                     SavePlayerShipSettingsToLocalStorage();
+                    SendChatToPlayer(senderSteamId, "Flight Mode: " + state.FlightMode);
                     break;
                 case NavCommandType.SendDestinToFleet:
                     {
@@ -803,7 +804,8 @@ namespace MadMod
             {
                 state.LastScan = new LidarScanRecord
                 {
-                    HasData = true,
+                    //JAB DEBUG why was this true? HasData = true,
+                    HasData = false,
                     EntityName = "No Contact",
                     EntityType = "None",
                     Relationship = "N/A",
@@ -1400,8 +1402,8 @@ namespace MadMod
             bool hasOverride;
             double standoff = Math.Max(5.0, grid.WorldVolume.Radius) + GetTrackedEntityRadius(state) + Math.Max(25.0, GetEffectiveStandoffForGrid(grid.EntityId, out hasOverride));
             Vector3D pos = grid.GetPosition(), offset = pos - tgtPos;
-            bool isScanPoint = (!isIntercept && state.LastScan != null && state.LastScan.HasData
-                && Vector3D.DistanceSquared(state.MyDestination, state.LastScan.HitPosition) < 25.0);
+            bool isScanPoint = !isIntercept && state.LastScan != null && state.LastScan.HasData
+                && Vector3D.DistanceSquared(state.MyDestination, state.LastScan.HitPosition) < 25.0;
             double clearDist = isIntercept
                 ? 0.0
                 : ((!isScanPoint) ? Math.Max(15.0, GetEffectiveStandoffForGrid(grid.EntityId, out hasOverride)) : standoff);

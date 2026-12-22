@@ -211,8 +211,9 @@ namespace MadMod
             long ownerId = sourceGrid.BigOwners[0];
             var reachable = ResolveReachableGridsWithDistance(sourceGrid, ownerId);
 
+            // Physical group includes mechanical links (pistons/rotors/hinges) PLUS docked connectors & landing gears
             var sourceGroup = new HashSet<IMyCubeGrid>();
-            MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Mechanical, sourceGroup);
+            MyAPIGateway.GridGroups.GetGroup(sourceGrid, GridLinkTypeEnum.Physical, sourceGroup);
 
             var visitedConstructGrids = new HashSet<long>();
 
@@ -225,11 +226,22 @@ namespace MadMod
                 if (sourceGroup.Contains(grid) || visitedConstructGrids.Contains(grid.EntityId))
                     continue;
 
-                // Gather all mechanically connected subgrids (rotors, hinges, pistons) for this ship
+                // Gather all mechanically connected grids (rotors, hinges, pistons) for this construct
                 var mechGroup = new HashSet<IMyCubeGrid>();
                 MyAPIGateway.GridGroups.GetGroup(grid, GridLinkTypeEnum.Mechanical, mechGroup);
+
+                bool hasStaticStationRoot = false;
                 foreach (var mg in mechGroup)
+                {
+                    if (mg == null) continue;
                     visitedConstructGrids.Add(mg.EntityId);
+                    if (mg.IsStatic)
+                        hasStaticStationRoot = true;
+                }
+
+                // If this construct is attached to a static station (e.g., a piston/rotor head on a station), it is a station subgrid, not a ship
+                if (hasStaticStationRoot)
+                    continue;
 
                 // Pick the primary/largest non-static grid in the mechanical construct
                 IMyCubeGrid primaryGrid = null;
@@ -237,7 +249,7 @@ namespace MadMod
                 foreach (var mg in mechGroup)
                 {
                     if (mg == null || mg.MarkedForClose || mg.IsStatic) continue;
-                    int score = (mg as IMyCubeGrid)?.WorldVolume.Radius > 0
+                    int score = mg.WorldVolume.Radius > 0
                         ? (int)(mg.WorldVolume.Radius * 100)
                         : 1;
                     if (score > bestScore)
@@ -251,12 +263,12 @@ namespace MadMod
                     continue;
 
                 long targetOwner = primaryGrid.BigOwners[0];
-                bool isFriendly = (targetOwner == ownerId);
+                bool isFriendly = targetOwner == ownerId;
                 if (!isFriendly)
                 {
                     var f1 = MyAPIGateway.Session.Factions.TryGetPlayerFaction(ownerId);
                     var f2 = MyAPIGateway.Session.Factions.TryGetPlayerFaction(targetOwner);
-                    isFriendly = (f1 != null && f1 == f2);
+                    isFriendly = f1 != null && f1 == f2;
                 }
 
                 if (isFriendly)
