@@ -536,7 +536,7 @@ namespace MadMod
             var defensiveBlock = GetFirstFunctionalBlock<IMyDefensiveCombatBlock>(droneGrid);
             var basicBlock = GetFirstFunctionalBlock<IMyBasicMissionBlock>(droneGrid);
 
-            EnsureAiBehaviorOn(moveBlock);
+            EnsureAiBehaviorOff(moveBlock);
             EnsureAiBehaviorOn(offensiveBlock);
             EnsureAiBehaviorOn(defensiveBlock);
             EnsureAiBehaviorOn(basicBlock);
@@ -548,7 +548,6 @@ namespace MadMod
                         return;
                     if (WouldCreateCycle(droneGrid.EntityId, cmd.LeaderGridId))
                         return;
-
                     state.LeaderGridId = cmd.LeaderGridId;
                     state.HasFormationOffset = false;
                     if (cmd.HomePosition != Vector3D.Zero)
@@ -576,8 +575,7 @@ namespace MadMod
                     if (state.LeaderGridId == 0) return;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    if (moveBlock != null && moveBlock.Enabled)
-                        moveBlock.Enabled = false;
+                    EnsureAiBehaviorOff(moveBlock);
                     SetGridDampeners(droneGrid, true);
                     if (!state.HasFormationOffset)
                         CaptureFormationOffset(droneGrid, state);
@@ -595,8 +593,7 @@ namespace MadMod
                         return;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    if (moveBlock != null && moveBlock.Enabled)
-                        moveBlock.Enabled = false;
+                    EnsureAiBehaviorOff(moveBlock);
                     if (!state.HasFormationOffset)
                         CaptureFormationOffset(droneGrid, state);
                     state.CurrentOrder = DroneOrderType.Coast;
@@ -606,11 +603,9 @@ namespace MadMod
                     long targetRootId;
                     if (!TryResolveRootHome(state, out targetHome, out targetRootId))
                         return;
-
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    if (moveBlock != null && moveBlock.Enabled)
-                        moveBlock.Enabled = false;
+                    EnsureAiBehaviorOff(moveBlock);
                     SetGridDampeners(droneGrid, true);
                     state.CurrentOrder = DroneOrderType.ReturnHome;
                     break;
@@ -618,8 +613,7 @@ namespace MadMod
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
                     state.PatrolWaypointIndex = 0;
-                    if (moveBlock != null && moveBlock.Enabled)
-                        moveBlock.Enabled = false;
+                    EnsureAiBehaviorOff(moveBlock);
                     SetGridDampeners(droneGrid, true);
                     state.CurrentOrder = DroneOrderType.Patrol;
                     break;
@@ -662,8 +656,7 @@ namespace MadMod
                     state.HasTargetDestination = true;
                     state.IsInCombatOverride = false;
                     state.PropulsionEnabled = true;
-                    if (moveBlock != null && moveBlock.Enabled)
-                        moveBlock.Enabled = false;
+                    EnsureAiBehaviorOff(moveBlock);
                     SetGridDampeners(droneGrid, true);
                     state.CurrentOrder = DroneOrderType.MoveToDestination;
                     break;
@@ -676,20 +669,15 @@ namespace MadMod
                         var lockedEnt = MyAPIGateway.Entities.GetEntityById(leaderNav.LockedEntityId);
                         if (lockedEnt == null || lockedEnt.MarkedForClose)
                             return;
-
                         IMyEntity rootTarget = lockedEnt.GetTopMostParent() ?? lockedEnt;
                         state.TargetEntityId = rootTarget.EntityId;
                         state.TargetDestination = rootTarget.WorldVolume.Center;
                         state.HasTargetDestination = true;
                         state.IsInCombatOverride = false;
                         state.PropulsionEnabled = true;
-
-                        if (moveBlock != null && moveBlock.Enabled)
-                            moveBlock.Enabled = false;
-
+                        EnsureAiBehaviorOff(moveBlock);
                         SetGridDampeners(droneGrid, true);
                         state.CurrentOrder = DroneOrderType.InterceptTarget;
-
                         // Keep streaming live coordinates from leader while locked
                         leaderNav.IsStreamingDestinToDrones = true;
                         leaderNav.ActiveDroneStreamOrder = DroneOrderType.InterceptTarget;
@@ -703,8 +691,7 @@ namespace MadMod
                     {
                         state.IsInCombatOverride = false;
                         state.PropulsionEnabled = true;
-                        if (moveBlock != null && moveBlock.Enabled)
-                            moveBlock.Enabled = false;
+                        EnsureAiBehaviorOff(moveBlock);
                         SetGridDampeners(droneGrid, true);
                         state.CurrentOrder = DroneOrderType.ReturnHome;
                     }
@@ -718,8 +705,11 @@ namespace MadMod
                 case DroneOrderType.ToggleMoveAI:
                     if (moveBlock != null)
                     {
-                        EnsureAiBehaviorOn(moveBlock);
                         moveBlock.Enabled = !moveBlock.Enabled;
+                        if (!moveBlock.Enabled)
+                        {
+                            EnsureAiBehaviorOff(moveBlock);
+                        }
                         if (!moveBlock.Enabled && state.IsInCombatOverride)
                         {
                             state.IsInCombatOverride = false;
@@ -829,8 +819,7 @@ namespace MadMod
                 var subMove = GetFirstFunctionalBlock<IMyFlightMovementBlock>(grid);
                 if (subMove != null)
                 {
-                    EnsureAiBehaviorOn(subMove);
-                    if (subMove.Enabled) subMove.Enabled = false;
+                    EnsureAiBehaviorOff(subMove);
                 }
                 SetGridDampeners(grid, true);
             }
@@ -1118,8 +1107,7 @@ namespace MadMod
             state.PropulsionEnabled = true;
 
             var moveBlock = GetFirstFunctionalBlock<IMyFlightMovementBlock>(droneGrid);
-            if (moveBlock != null && moveBlock.Enabled)
-                moveBlock.Enabled = false;
+            EnsureAiBehaviorOff(moveBlock);
 
             SetGridDampeners(droneGrid, true);
             state.CurrentOrder = DroneOrderType.ReturnHome;
@@ -2058,8 +2046,7 @@ namespace MadMod
             var defensive = GetFirstFunctionalBlock<IMyDefensiveCombatBlock>(droneGrid);
             var basic = GetFirstFunctionalBlock<IMyBasicMissionBlock>(droneGrid);
 
-            // 1. Always keep AI Behavior enabled on all AI blocks (never turn ActivateBehavior off)
-            EnsureAiBehaviorOn(move);
+            EnsureAiBehaviorOff(move);
             EnsureAiBehaviorOn(offensive);
             EnsureAiBehaviorOn(defensive);
             EnsureAiBehaviorOn(basic);
@@ -2088,15 +2075,14 @@ namespace MadMod
                 state.IsInCombatOverride = true;
                 ReleaseAllFlightOverrides(droneGrid);
                 SetGridDampeners(droneGrid, true);
-                move.Enabled = true;
+                EnsureAiBehaviorOn(move);
                 BroadcastFleetSyncToAllClients();
                 OnFleetStateUpdated?.Invoke();
             }
-            // 3. Disable Move block power when out of combat and resume prior order
             else if (!enemyNearby && state.IsInCombatOverride)
             {
                 state.IsInCombatOverride = false;
-                move.Enabled = false;
+                EnsureAiBehaviorOff(move);
                 DroneOrderType resumeOrder = state.PreCombatOrder;
                 if (resumeOrder != DroneOrderType.None)
                 {
@@ -2157,6 +2143,20 @@ namespace MadMod
             else
             {
                 var action = block.GetActionWithName("ActivateBehavior_On");
+                action?.Apply(block);
+            }
+        }
+        private void EnsureAiBehaviorOff(IMyFunctionalBlock block)
+        {
+            if (block == null) return;
+            if (block.GetProperty("DeactivateBehavior") != null)
+            {
+                if (!block.GetValueBool("DeactivateBehavior"))
+                    block.SetValueBool("DeactivateBehavior", true);
+            }
+            else
+            {
+                var action = block.GetActionWithName("ActivateBehavior_Off");
                 action?.Apply(block);
             }
         }
